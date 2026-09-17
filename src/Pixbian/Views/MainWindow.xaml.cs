@@ -166,6 +166,11 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
         ApplySettings(_shell.Settings);
 
+        // 启动遮罩：兜底计时器与图标在窗口装配期就绪，遮罩层本身已在 XAML 中默认可见，
+        // 故窗口首帧就带遮罩，用户不会看到无内容的空窗期（收场时机见 MainWindow.Startup.cs）。
+        _startupOverlayTimer = DispatcherQueue.CreateTimer();
+        InitializeStartupOverlay();
+
         _ = InitializeAsync();
     }
 
@@ -234,6 +239,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         {
             AppLog.Error("Shell", "初始化外壳设置与图库失败。", ex);
         }
+
+        // 外壳装配收场（含上面的失败路径）：没有待处理的文件激活时结束启动遮罩；
+        // 有文件激活时由打开媒体的链路负责，此处提前淡出会让用户看到尚未就绪的窗口。
+        DismissStartupOverlayWhenIdle();
 
         // 设置加载完成后，若上次启用了 Web 访问则自动恢复。
         // 此段独立 try/catch：Web 启动失败不应影响图库加载，反之亦然。

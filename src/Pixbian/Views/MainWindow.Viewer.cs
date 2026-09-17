@@ -183,25 +183,34 @@ public sealed partial class MainWindow
     /// </remarks>
     public async Task OpenFileAsync(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !MediaFileClassifier.IsSupported(path))
+        try
         {
-            return;
+            if (string.IsNullOrWhiteSpace(path) || !MediaFileClassifier.IsSupported(path))
+            {
+                return;
+            }
+
+            var item = UnindexedMediaItemFactory.Create(path);
+
+            if (item is null)
+            {
+                return;
+            }
+
+            if (item.Kind == MediaKind.Video)
+            {
+                await OpenVideoPlayerAsync([item], 0);
+                return;
+            }
+
+            await OpenImagesAsync([item], 0);
         }
-
-        var item = UnindexedMediaItemFactory.Create(path);
-
-        if (item is null)
+        finally
         {
-            return;
+            // 启动遮罩的收场点：文件激活的媒体已完成打开（视频已起播、图片已进查看器）
+            // 或已判定无法打开——成败都必须淡出，否则窗口会被遮罩一直盖住（另有超时兜底）。
+            DismissStartupOverlay();
         }
-
-        if (item.Kind == MediaKind.Video)
-        {
-            await OpenVideoPlayerAsync([item], 0);
-            return;
-        }
-
-        await OpenImagesAsync([item], 0);
     }
 
     /// <summary>以指定条目列表打开图片查看器；供文件激活等非图库入口使用。</summary>

@@ -51,6 +51,9 @@ public partial class App : Application
 
     private Window? _window;
 
+    /// <summary>本次启动是否带文件激活（需主窗口承载）：用于让主窗口的启动遮罩等媒体打开后再收场。</summary>
+    private bool _hasPendingFileActivation;
+
     /// <summary>轻量预览模式的查看器窗口（未创建主窗口时承载双击打开的图片）。</summary>
     private ImageViewerWindow? _lightweightViewer;
 
@@ -162,9 +165,16 @@ public partial class App : Application
 
         var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
 
+        // 先记录本次是否带文件激活：主窗口一构造完就登记给启动遮罩（见 ShowMainWindowAsync），
+        // 避免外壳装配先就绪导致遮罩提前淡出、用户看到尚未就绪的窗口。
+        _hasPendingFileActivation = activation.Kind == ExtendedActivationKind.File
+            && activation.Data is IFileActivatedEventArgs { Files.Count: > 0 };
+
         // 双击关联的图片文件走轻量预览：不建主窗口，只开查看器窗口。
         if (TryOpenLightweightViewer(activation))
         {
+            // 轻量预览没有主窗口承载遮罩，标记不再有意义。
+            _hasPendingFileActivation = false;
             return;
         }
 
@@ -183,6 +193,14 @@ public partial class App : Application
         }
 
         _window = Services.GetRequiredService<MainWindow>();
+
+        // 同一同步块内立即登记：主窗口的启动遮罩此时已装配，而外壳装配（InitializeAsync）
+        // 仍在异步推进，登记必然早于它的任何续体，杜绝「外壳先就绪导致遮罩提前淡出」的竞态。
+        if (_hasPendingFileActivation && _window is MainWindow mainWindow)
+        {
+            mainWindow.NotifyFileActivationPending();
+        }
+
         _window.Activate();
 
         // 窗口先激活不阻塞首屏，再后台重建磁盘缓存 LRU 表；失败静默（缓存层自愈为重新编码）。
@@ -280,6 +298,10 @@ public partial class App : Application
         }
 
         var path = fileArgs.Files[0].Path;
+
+        // 先把「本次启动带文件激活」登记给主窗口：启动遮罩须等媒体打开完成后再收场，
+        // 否则外壳装配完成会把遮罩提前淡出，用户又会看到尚未就绪的窗口。
+        window.NotifyFileActivationPending();
 
         // 延后一拍再打开：本方法可能在窗口尚未完成首帧布局时执行，
         // 立即打开查看器或播放器会与首屏缩略图解码争抢 UI 线程。

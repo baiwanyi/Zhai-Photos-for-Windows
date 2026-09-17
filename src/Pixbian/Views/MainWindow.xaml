@@ -325,5 +325,44 @@
                 HorizontalContentAlignment="Stretch"
                 VerticalContentAlignment="Stretch"/>
         </Grid>
+
+        <!--
+            启动遮罩：从窗口出现到「外壳装配完成 / 文件激活的媒体已开始呈现」之间，
+            用不透明主题底色 + 居中应用图标盖住整个窗口（含标题栏行与播放态根），
+            就绪后由代码淡出并折叠（见 MainWindow.Startup.cs）。它是窗口首帧就带的元素，
+            因此这段空窗期不该出现「白底 + 残缺内容」之类的中间态。
+            应用图标本身是深色剪影，深色主题下垫一层白色圆盘保证可辨（底板在浅色主题全透明）。
+            关键约束：淡出结束必须折叠，不能只把 Opacity 置 0——画面之上残留的铺满图层会打断
+            视频的硬件覆盖（zero-copy）呈现路径，这是本项目播放性能铁律。
+        -->
+        <Grid
+            x:Name="StartupOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="{ThemeResource PixbianStartupBackdropBrush}">
+            <StackPanel
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="28">
+                <Grid
+                    Width="112"
+                    Height="112"
+                    HorizontalAlignment="Center">
+                    <Ellipse Fill="{ThemeResource PixbianStartupIconPlateBrush}"/>
+                    <Image
+                        x:Name="StartupIcon"
+                        Width="96"
+                        Height="96"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"/>
+                </Grid>
+                <ProgressRing
+                    x:Name="StartupProgressRing"
+                    Width="24"
+                    Height="24"
+                    HorizontalAlignment="Center"
+                    IsActive="True"/>
+            </StackPanel>
+        </Grid>
     </Grid>
 </Window>

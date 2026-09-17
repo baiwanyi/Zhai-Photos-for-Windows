@@ -1,0 +1,127 @@
+/**
+ * 主窗口代码后置——启动遮罩（partial）。
+ * 职责：把「窗口出现 → 应用就绪」之间的空窗期用不透明底色 + 居中应用图标盖住，就绪后淡出并折叠。
+ *      就绪信号共两路：外壳装配完成（无文件激活的常规启动）、文件激活的媒体已打开或已判定失败；
+ *      另有超时兜底，保证任何装配链异常都不会让窗口被永久盖住。
+ * 复用约定：图标与标题栏品牌图同源，按磁盘路径从 Assets 加载（unpackaged 场景 PRI 不索引 Content 项），
+ *          解码尺寸按显示尺寸限定，避免为 96 DIP 的显示解整幅 1000px 位图而拖慢首帧。
+ * 关键约束：淡出必须幂等（两路就绪信号可能先后到达）；
+ *          动画结束必须折叠而非只把 Opacity 置 0——画面之上长期残留铺满的图层会打断视频的
+ *          硬件覆盖（zero-copy）呈现路径，这是本项目播放性能铁律。
+ */
+
+using System;
+using System.IO;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace Pixbian.Views;
+
+/// <summary>主窗口的启动遮罩。</summary>
+public sealed partial class MainWindow
+{
+    /// <summary>遮罩淡出时长：够看出是一次淡出，又不至于让用户等视频出画。</summary>
+    private static readonly TimeSpan StartupOverlayFadeDuration = TimeSpan.FromMilliseconds(320);
+
+    /// <summary>遮罩的兜底显示上限；超过即强制淡出。</summary>
+    private static readonly TimeSpan StartupOverlayTimeout = TimeSpan.FromSeconds(8);
+
+    /// <summary>启动遮罩图标按显示尺寸的解码边长（96 DIP × 200% DPI 取整）。</summary>
+    private const int StartupIconDecodeSize = 192;
+
+    /// <summary>装配期间是否收到待处理的文件激活；有则由打开媒体的链路负责收场。</summary>
+    private bool _hasPendingFileActivation;
+
+    /// <summary>遮罩是否已开始淡出（幂等守卫；多路就绪信号只认第一次）。</summary>
+    private bool _isStartupOverlayDismissed;
+
+    /// <summary>淡出动画；必须持字段，否则 Storyboard 可能在播放中被回收。</summary>
+    private Storyboard? _startupOverlayFade;
+
+    /// <summary>兜底计时器：装配链异常时强制收场。</summary>
+    private readonly DispatcherQueueTimer _startupOverlayTimer;
+
+    /// <summary>装配遮罩：加载图标并启动兜底计时（构造期调用，遮罩层在 XAML 中默认可见）。</summary>
+    private void InitializeStartupOverlay()
+    {
+        UpdateStartupIcon();
+
+        _startupOverlayTimer.Interval = StartupOverlayTimeout;
+        _startupOverlayTimer.Tick += (_, _) => DismissStartupOverlay();
+        _startupOverlayTimer.Start();
+    }
+
+    /// <summary>按磁盘路径加载遮罩图标（外观与主题无关，一个主题只加载一次）。</summary>
+    private void UpdateStartupIcon()
+    {
+        if (StartupIcon.Source is not null)
+        {
+            return;
+        }
+
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon.png");
+
+        if (!File.Exists(iconPath))
+        {
+            return;
+        }
+
+        // 只设 DecodePixelWidth：BitmapImage 同时设宽高会触发框架的已知问题（本项目既有约定），
+        // 图标为正方形，限定宽即可等比缩放。
+        StartupIcon.Source = new BitmapImage(new Uri(iconPath))
+        {
+            DecodePixelWidth = StartupIconDecodeSize
+        };
+    }
+
+    /// <summary>登记「本次启动带文件激活」：遮罩改由媒体打开完成后收场。</summary>
+    /// <remarks>
+    /// 必须在分发文件激活前调用：外壳装配完成与媒体打开是两条独立链路，
+    /// 不登记就会在外壳就绪时提前淡出，用户又会看到尚未就绪的窗口。
+    /// </remarks>
+    public void NotifyFileActivationPending() => _hasPendingFileActivation = true;
+
+    /// <summary>外壳装配完成时调用：无待处理文件激活才淡出遮罩。</summary>
+    private void DismissStartupOverlayWhenIdle()
+    {
+        if (_hasPendingFileActivation)
+        {
+            return;
+        }
+
+        DismissStartupOverlay();
+    }
+
+    /// <summary>淡出启动遮罩；幂等，重复调用无副作用。</summary>
+    public void DismissStartupOverlay()
+    {
+        if (_isStartupOverlayDismissed)
+        {
+            return;
+        }
+
+        _isStartupOverlayDismissed = true;
+        _startupOverlayTimer.Stop();
+
+        var fade = new DoubleAnimation
+        {
+            From = 1,
+            To = 0,
+            Duration = new Duration(StartupOverlayFadeDuration),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+
+        Storyboard.SetTarget(fade, StartupOverlay);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+
+        _startupOverlayFade = new Storyboard();
+        _startupOverlayFade.Children.Add(fade);
+
+        // 必须折叠而不是留一层透明：铺满画面的透明层会打断视频的硬件覆盖（zero-copy）
+        // 呈现路径，迫使每帧经合成器混合（4K 下每帧数十 MB 拷贝）。
+        _startupOverlayFade.Completed += (_, _) => StartupOverlay.Visibility = Visibility.Collapsed;
+        _startupOverlayFade.Begin();
+    }
+}
