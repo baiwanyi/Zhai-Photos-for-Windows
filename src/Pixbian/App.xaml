@@ -90,12 +90,6 @@
                          代码后置按 ActualTheme 从 ThemeDictionaries 取键。 -->
                     <SolidColorBrush x:Key="PixbianDeleteForeground"
                                      Color="#C42B1C"/>
-                    <!-- 启动遮罩：应用打开到就绪之间的覆盖层，浅色取纯白，与 Windows 应用启动画面观感一致；
-                         图标底板在浅色主题全透明（应用图标自身是深色剪影，白底上本就清晰）。 -->
-                    <SolidColorBrush x:Key="PixbianStartupBackdropBrush"
-                                     Color="#FFFFFFFF"/>
-                    <SolidColorBrush x:Key="PixbianStartupIconPlateBrush"
-                                     Color="#00FFFFFF"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="PixbianItemHover"
@@ -142,12 +136,6 @@
                     <!-- 删除语义前景：深色底沿用柔和红（浅色为 #C42B1C，见 Default 字典）。 -->
                     <SolidColorBrush x:Key="PixbianDeleteForeground"
                                      Color="#FF99A4"/>
-                    <!-- 启动遮罩：深色下底色近黑；图标底板转为白色圆盘——应用图标是深色剪影，
-                         不垫底板会与深底糊成一片（浅色主题下该底板全透明）。 -->
-                    <SolidColorBrush x:Key="PixbianStartupBackdropBrush"
-                                     Color="#FF1F1F1F"/>
-                    <SolidColorBrush x:Key="PixbianStartupIconPlateBrush"
-                                     Color="#FFFFFFFF"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 

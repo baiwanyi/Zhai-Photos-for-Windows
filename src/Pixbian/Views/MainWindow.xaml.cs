@@ -41,6 +41,9 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
 
     private readonly BackupViewModel _backup;
 
+    /// <summary>启动后台初始化是否延后：本次启动带文件激活时为 true，由媒体打开的收场补做。</summary>
+    private bool _isStartupServicesDeferred;
+
     /// <summary>初始化主窗口。</summary>
     /// <param name="shell">外壳视图模型。</param>
     /// <param name="gallery">图库视图模型。</param>
@@ -230,7 +233,14 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             // 左栏图库分组的子项由扫描源集合驱动，启动时加载一次；
             // 后续增删经 CollectionChanged 自动同步，此处无需反复调用。
             await _settings.LoadCommand.ExecuteAsync(null);
-            await _gallery.ReloadCommand.ExecuteAsync(null);
+
+            // 图库首屏（查库 + 200 条视图模型 + 缩略图解码）是启动链上最重的一段，且大部分要回
+            // UI 线程执行：本次启动要立即打开媒体时让它让路，由媒体打开的收场补做
+            // （见 ResumeDeferredStartupAsync），否则它会与视频打开抢同一个线程。
+            if (!_isStartupServicesDeferred)
+            {
+                await _gallery.ReloadCommand.ExecuteAsync(null);
+            }
 
             // 元数据回填常驻续跑（断点续跑）：启动延迟触发，直至待处理条目清零。
             _settings.StartBackfillResidency();
@@ -256,6 +266,40 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
             {
                 AppLog.Error("Shell", "自动恢复局域网共享失败。", ex);
             }
+        }
+    }
+
+    /// <summary>登记启动后台初始化延后（本次启动带文件激活，见 App.ShowMainWindowAsync）。</summary>
+    /// <remarks>
+    /// 由 App 在主窗口构造完成的同一同步块内调用，必然早于 InitializeAsync 读该标记，
+    /// 故无需额外同步手段。
+    /// </remarks>
+    public void MarkStartupServicesDeferred() => _isStartupServicesDeferred = true;
+
+    /// <summary>媒体打开完成后补做让路的启动初始化：缩略图磁盘缓存 → 音乐库 → 图库首屏。</summary>
+    /// <remarks>
+    /// 顺序有意如此：磁盘缓存未就绪时缩略图读取一律按未命中处理，先跑图库首屏会让整页缩略图
+    /// 白做一次全量重编码。本方法由打开媒体的收场经下一拍投递调用（见 OpenFileAsync），
+    /// 以免与媒体首帧呈现争夺 UI 线程；重复调用无副作用。
+    /// </remarks>
+    private async Task ResumeDeferredStartupAsync()
+    {
+        if (!_isStartupServicesDeferred)
+        {
+            return;
+        }
+
+        _isStartupServicesDeferred = false;
+
+        try
+        {
+            await App.ResumeBackgroundServicesAsync();
+            await _gallery.ReloadCommand.ExecuteAsync(null);
+        }
+        catch (Exception ex)
+        {
+            // fire-and-forget 调用链：异常必须落盘，否则表现为「图库一直空着」且无任何痕迹。
+            AppLog.Error("Shell", "补做延后的启动初始化失败。", ex);
         }
     }
 

@@ -246,13 +246,17 @@ public sealed partial class MainWindow
     /// <param name="startIndex">起始索引。</param>
     private async Task OpenVideoPlayerAsync(IReadOnlyList<MediaItem> items, int startIndex)
     {
+        // 先切播放态：PlayerRoot 是独立黑底的宿主，不依赖播放器页是否已构造；
+        // 页面首次 XAML 解析（含 MediaPlayerElement 创建）是启动链上的重活，
+        // 先切分支就能让这段时间落在纯黑舞台上，而不是停在尚未就绪的常态外壳上。
+        IsViewerVisible = true;
+        OnChromeVisibilityChanged();
+
         // 播放器页延迟解析：其 MediaPlayerElement 在应用启动阶段构造会触发 WinRT 异常。
         var videoPage = App.Services.GetRequiredService<VideoPlayerPage>();
 
         // 顺序不可调换：先显示播放态根，再把页面装进 VideoHost——
         // 往 Collapsed 的容器里塞内容不会触发 Loaded，页面初始化（含顶栏布局）会被整段跳过。
-        IsViewerVisible = true;
-        OnChromeVisibilityChanged();
         AttachVideoPage(videoPage);
 
         await videoPage.OpenAsync(items, startIndex);

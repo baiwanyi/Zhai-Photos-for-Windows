@@ -199,10 +199,30 @@ public partial class App : Application
         if (_hasPendingFileActivation && _window is MainWindow mainWindow)
         {
             mainWindow.NotifyFileActivationPending();
+
+            // 后台初始化一并让路：下面两段都不参与打开媒体，而缓存目录可达数 GB、
+            // 枚举重建耗时可达秒级，挡在激活前面就是纯白等。改由主窗口在媒体打开完成后补做。
+            mainWindow.MarkStartupServicesDeferred();
         }
 
         _window.Activate();
 
+        if (_hasPendingFileActivation)
+        {
+            return;
+        }
+
+        await ResumeBackgroundServicesAsync();
+    }
+
+    /// <summary>后台初始化：重建缩略图磁盘缓存 LRU 表，并把音乐库曲目恢复进内存。</summary>
+    /// <remarks>
+    /// 两段失败一律静默——缓存失败后续读取按未命中处理、音乐库失败短片页退化为无背景音乐，
+    /// 都不该影响启动主链。本次启动带文件激活时由主窗口在媒体打开完成后调用本方法
+    /// （见 <see cref="ShowMainWindowAsync"/>），避免与媒体打开争线程与磁盘。
+    /// </remarks>
+    public static async Task ResumeBackgroundServicesAsync()
+    {
         // 窗口先激活不阻塞首屏，再后台重建磁盘缓存 LRU 表；失败静默（缓存层自愈为重新编码）。
         try
         {

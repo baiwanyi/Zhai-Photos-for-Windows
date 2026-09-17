@@ -1,10 +1,10 @@
 /**
  * 主窗口代码后置——启动遮罩（partial）。
- * 职责：把「窗口出现 → 应用就绪」之间的空窗期用不透明底色 + 居中应用图标盖住，就绪后淡出并折叠。
+ * 职责：把「窗口出现 → 应用就绪」之间的空窗期用白底 + 居中应用图标盖住，就绪后淡出并折叠。
  *      就绪信号共两路：外壳装配完成（无文件激活的常规启动）、文件激活的媒体已打开或已判定失败；
  *      另有超时兜底，保证任何装配链异常都不会让窗口被永久盖住。
- * 复用约定：图标与标题栏品牌图同源，按磁盘路径从 Assets 加载（unpackaged 场景 PRI 不索引 Content 项），
- *          解码尺寸按显示尺寸限定，避免为 96 DIP 的显示解整幅 1000px 位图而拖慢首帧。
+ * 复用约定：图标取 Assets 目录下现成的 200px 小尺寸资产，按磁盘路径加载
+ *          （unpackaged 场景 PRI 不索引 Content 项），避免为 96 DIP 的显示整幅解码 1000px 源图。
  * 关键约束：淡出必须幂等（两路就绪信号可能先后到达）；
  *          动画结束必须折叠而非只把 Opacity 置 0——画面之上长期残留铺满的图层会打断视频的
  *          硬件覆盖（zero-copy）呈现路径，这是本项目播放性能铁律。
@@ -28,9 +28,6 @@ public sealed partial class MainWindow
     /// <summary>遮罩的兜底显示上限；超过即强制淡出。</summary>
     private static readonly TimeSpan StartupOverlayTimeout = TimeSpan.FromSeconds(8);
 
-    /// <summary>启动遮罩图标按显示尺寸的解码边长（96 DIP × 200% DPI 取整）。</summary>
-    private const int StartupIconDecodeSize = 192;
-
     /// <summary>装配期间是否收到待处理的文件激活；有则由打开媒体的链路负责收场。</summary>
     private bool _hasPendingFileActivation;
 
@@ -53,7 +50,7 @@ public sealed partial class MainWindow
         _startupOverlayTimer.Start();
     }
 
-    /// <summary>按磁盘路径加载遮罩图标（外观与主题无关，一个主题只加载一次）。</summary>
+    /// <summary>按磁盘路径加载遮罩图标；装配期只加载一次（白底遮罩不随主题换图）。</summary>
     private void UpdateStartupIcon()
     {
         if (StartupIcon.Source is not null)
@@ -61,19 +58,18 @@ public sealed partial class MainWindow
             return;
         }
 
-        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon.png");
+        // 取现成的 200px 资产而不是 1000px 的 app-icon.png：96 DIP 显示即便按 200% DPI
+        // 也只需 192px，整幅解码 1000px 源图纯属浪费；该图已覆盖到 200% DPI，
+        // 故不再限定解码尺寸（小图整幅解码质量最好）。
+        // 不用 Square44x44Logo.targetsize-96：96px 源在 125% 以上 DPI 会被放大而发虚。
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "StoreLogo.scale-400.png");
 
         if (!File.Exists(iconPath))
         {
             return;
         }
 
-        // 只设 DecodePixelWidth：BitmapImage 同时设宽高会触发框架的已知问题（本项目既有约定），
-        // 图标为正方形，限定宽即可等比缩放。
-        StartupIcon.Source = new BitmapImage(new Uri(iconPath))
-        {
-            DecodePixelWidth = StartupIconDecodeSize
-        };
+        StartupIcon.Source = new BitmapImage(new Uri(iconPath));
     }
 
     /// <summary>登记「本次启动带文件激活」：遮罩改由媒体打开完成后收场。</summary>
@@ -123,5 +119,12 @@ public sealed partial class MainWindow
         // 呈现路径，迫使每帧经合成器混合（4K 下每帧数十 MB 拷贝）。
         _startupOverlayFade.Completed += (_, _) => StartupOverlay.Visibility = Visibility.Collapsed;
         _startupOverlayFade.Begin();
+
+        // 让路的启动初始化在此一并收场：媒体打开完成的正常收场与 8 秒兜底都会走到本方法，
+        // 任一路径都能保证图库首屏最终被补上（方法自身幂等），不会因激活链路中断而永久搁置。
+        if (_isStartupServicesDeferred)
+        {
+            DispatcherQueue.TryEnqueue(() => _ = ResumeDeferredStartupAsync());
+        }
     }
 }
