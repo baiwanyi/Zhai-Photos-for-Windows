@@ -1825,6 +1825,10 @@
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         Style="{StaticResource CaptionTextBlockStyle}"
                                         Text="本地媒体库管理工具 · WinUI 3"/>
+                                    <TextBlock
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Style="{StaticResource CaptionTextBlockStyle}"
+                                        Text="{x:Bind BuildVersionText, Mode=OneTime}"/>
 
                                 </StackPanel>
                             </Grid>

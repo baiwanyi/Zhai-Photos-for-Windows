@@ -47,6 +47,7 @@ public sealed partial class SettingsPage : Page, INotifyPropertyChanged
         _categoryPage = categoryPage;
         FavoriteGroups = favoriteGroups;
         Backup = backup;
+        BuildVersionText = BuildVersion.Text;
 
         _themeIndex = (int)viewModel.Theme;
         _wheelModeIndex = (int)viewModel.ViewerWheelMode;
@@ -79,6 +80,9 @@ public sealed partial class SettingsPage : Page, INotifyPropertyChanged
 
     /// <summary>承载本页的主窗口，用于为文件夹选择器提供归属 WindowId。</summary>
     public MainWindow Owner { get; set; } = null!;
+
+    /// <summary>构建版本戳：由 csproj 在构建期生成，构造时快照，供「关于」区展示。</summary>
+    public string BuildVersionText { get; }
 
     /// <summary>把四个开关旁的状态文字同步为开关当前值；开关回填与用户切换后都要调用。</summary>
     private void SyncToggleStateLabels()
