@@ -81,6 +81,11 @@ public sealed partial class ShortPage : Page, IDisposable
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // 本页为单例，每次 Unloaded 都会走 Dispose 退订；再次进入必须重新订阅，
+        // 否则 PropertyChanged 处理器永久失效，进度条停在 0。
+        ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+
         // 进入页面必须把焦点拉到页面自身：焦点若留在导航项等窗口控件上，
         // 方向键/DEL 加速器会被其内部按键处理抢先而失效（实测）。
         Focus(FocusState.Programmatic);

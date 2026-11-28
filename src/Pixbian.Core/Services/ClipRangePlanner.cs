@@ -42,6 +42,13 @@ public static class ClipRangePlanner
 
         ArgumentNullException.ThrowIfNull(random);
 
+        // 纵深防御：即使调用方传入损坏档位，也钳制到合法预设值，
+        // 避免 random.Next(negative, ...) 抛异常或产生零长/超长片段。
+        if (!PresetOptions.Contains(presetSeconds))
+        {
+            presetSeconds = 60;
+        }
+
         var lowerCandidates = PresetOptions.Where(o => o < presetSeconds).ToArray();
         var lowerSeconds = lowerCandidates.Length == 0
             ? presetSeconds

@@ -44,12 +44,24 @@ public sealed record VideoMetadata
     /// <summary>容器格式名称，如 mp4、mkv；由文件扩展名推导，非精确容器探测。</summary>
     public string? ContainerFormat { get; init; }
 
-    /// <summary>用于展示的时长文本。</summary>
+    /// <summary>用于展示的时长文本；超过 24 小时时补上天数，避免 h 分量回卷导致显示错误。</summary>
     public string DurationText => Duration.HasValue
-        ? Duration.Value.TotalHours >= 1
-            ? Duration.Value.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
-            : Duration.Value.ToString(@"mm\:ss", CultureInfo.InvariantCulture)
+        ? FormatDuration(Duration.Value)
         : "—";
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        var hours = (int)duration.TotalHours;
+
+        if (hours >= 24)
+        {
+            return $"{duration.Days} 天 {hours % 24:00}:{duration.Minutes:00}:{duration.Seconds:00}";
+        }
+
+        return hours >= 1
+            ? duration.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
+            : duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+    }
 
     /// <summary>用于展示的分辨率文本。</summary>
     public string DimensionText => Width.HasValue && Height.HasValue

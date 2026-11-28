@@ -72,18 +72,13 @@ public sealed class SqliteLibraryFolderRepository : ILibraryFolderRepository
         using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        var existing = await FindByPathAsync(connection, normalized, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (existing is not null)
-        {
-            return existing;
-        }
-
         using var command = connection.CreateCommand();
+
+        // 原子幂等写入：ON CONFLICT 保留既有行并返回，消除「先查后插」的并发 UNIQUE 异常。
         command.CommandText = """
             INSERT INTO library_folders (path, display_name, added_utc, is_enabled)
             VALUES (@path, @display_name, @added_utc, 1)
+            ON CONFLICT(path) DO UPDATE SET path = excluded.path
             RETURNING id, path, display_name, added_utc, is_enabled, last_scan_utc;
             """;
 

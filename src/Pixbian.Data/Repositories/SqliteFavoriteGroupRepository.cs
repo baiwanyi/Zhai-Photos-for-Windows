@@ -78,18 +78,13 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
         using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        var existing = await FindByNameAsync(connection, name, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (existing is not null)
-        {
-            return existing;
-        }
-
         using var command = connection.CreateCommand();
+
+        // 原子幂等写入：ON CONFLICT 保留既有行并返回，消除「先查后插」的并发 UNIQUE 异常。
         command.CommandText = """
             INSERT INTO favorite_groups (name, sort_order, created_utc)
             VALUES (@name, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM favorite_groups), @created_utc)
+            ON CONFLICT(name) DO UPDATE SET name = excluded.name
             RETURNING id, name, sort_order, 0;
             """;
 

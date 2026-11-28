@@ -90,7 +90,8 @@ public sealed class SlideShowFrameRenderer : IDisposable
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
                                       or NotSupportedException or UnauthorizedAccessException
-                                      or System.IO.IOException)
+                                      or System.IO.IOException
+                                      or System.Runtime.InteropServices.COMException)
         {
             // 渲染帧失败由调用方回退到静止画面，不中断放映。
             return null;
@@ -115,7 +116,8 @@ public sealed class SlideShowFrameRenderer : IDisposable
             small.DrawImage(oriented, new Rect(0, 0, backdropWidth, backdropHeight));
         }
 
-        var blur = new GaussianBlurEffect
+        // Win2D 效果对象持有原生 D2D 资源，必须确定性释放，否则每帧泄漏一份。
+        using var blur = new GaussianBlurEffect
         {
             Source = scaled,
             BlurAmount = BlurAmount,

@@ -132,7 +132,7 @@ public sealed class JustifiedVirtualizingLayout : VirtualizingLayout
                 return new Size(double.IsInfinity(availableSize.Width) ? 800d : availableSize.Width, fallback.TotalHeight);
             }
 
-            return new Size(double.IsInfinity(availableSize.Width) ? 800d : availableSize.Height, 0);
+            return new Size(double.IsInfinity(availableSize.Width) ? 800d : availableSize.Width, 0);
         }
     }
 

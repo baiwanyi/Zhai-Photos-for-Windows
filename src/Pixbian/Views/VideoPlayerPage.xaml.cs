@@ -102,6 +102,7 @@ public sealed partial class VideoPlayerPage : Page, INotifyPropertyChanged, IDis
         // 过早创建 WinRT 播放器会导致 STATUS_STOWED_EXCEPTION(0xc000027b) 崩溃。
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        LostFocus += OnPageLostFocus;
     }
 
     /// <inheritdoc />
@@ -310,14 +311,36 @@ public sealed partial class VideoPlayerPage : Page, INotifyPropertyChanged, IDis
         PlayerElement.SetMediaPlayer(null);
 
         // 离开页面须停表并复位：页面为单例，残留的计时与状态会带到下一次打开。
+        StopHold();
         _holdTimer.Stop();
-        _rewindTimer.Stop();
         _bottomBarTimer.Stop();
-        _holdDirection = HoldDirection.None;
-        _isHoldActive = false;
         _isStageLoaded = false;
         IsBottomBarVisible = true;
     }
+
+    /// <summary>终止长按快进/快退并恢复倍率；失焦与离开页面时兜底调用。</summary>
+    private void StopHold()
+    {
+        if (_holdDirection == HoldDirection.None)
+        {
+            return;
+        }
+
+        var direction = _holdDirection;
+        _holdTimer.Stop();
+        _rewindTimer.Stop();
+
+        if (_isHoldActive && direction == HoldDirection.Right)
+        {
+            ViewModel.EndTemporaryRate();
+        }
+
+        _holdDirection = HoldDirection.None;
+        _isHoldActive = false;
+    }
+
+    /// <summary>页面失焦时 KeyUp 不会送达本页，必须主动收尾长按状态。</summary>
+    private void OnPageLostFocus(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => StopHold();
 
     // —— 常驻返回按钮悬停态 ——
 

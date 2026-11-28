@@ -66,15 +66,29 @@ public sealed partial class SettingsPage
     /// <summary>回填密码开关期间为 true：此时的变化来自程序，不得触发服务重建。</summary>
     private bool _isSyncingWebPassword;
 
+    /// <summary>回填主共享开关期间为 true：程序化赋 IsOn 会触发 Toggled，不得据此重建服务。</summary>
+    private bool _isSyncingWebSharing;
+
     /// <summary>按当前设置同步 Web 区块的控件状态。</summary>
     private void SyncWebSharingControls()
     {
         var settings = ViewModel.Settings;
 
-        WebSharingToggle.IsOn = settings.IsWebSharingEnabled;
-        IsWebSharingOn = settings.IsWebSharingEnabled;
+        // 端口必须先于开关回填：开关的 Toggled 一旦未被抑制，会用旧端口重建服务。
         WebPortBox.Text = settings.WebSharingPort.ToString(CultureInfo.InvariantCulture);
         _appliedPortText = WebPortBox.Text;
+
+        _isSyncingWebSharing = true;
+        try
+        {
+            WebSharingToggle.IsOn = settings.IsWebSharingEnabled;
+        }
+        finally
+        {
+            _isSyncingWebSharing = false;
+        }
+
+        IsWebSharingOn = settings.IsWebSharingEnabled;
 
         // 密码开关同样要抑制回填触发的 Toggled：否则仅打开设置页就会重新生成一次密码。
         _isSyncingWebPassword = true;
@@ -118,6 +132,11 @@ public sealed partial class SettingsPage
     /// <summary>开关切换即生效，并驱动「端口与密码」展开区的显隐。</summary>
     private async void OnWebSharingToggled(object sender, RoutedEventArgs e)
     {
+        if (_isSyncingWebSharing)
+        {
+            return;
+        }
+
         IsWebSharingOn = WebSharingToggle.IsOn;
         await ApplyWebSharingAsync();
     }

@@ -41,13 +41,33 @@ public sealed class CategoryRuleEngine
     /// <summary>按规则集匹配单个条目。</summary>
     /// <param name="item">媒体条目。</param>
     /// <param name="compiledRules">已按优先级排序并编译好的规则。</param>
+    /// <param name="batchDeadline">整批时限的停止计时器；超时即提前结束本条匹配。</param>
     /// <returns>匹配结果。</returns>
-    public static RuleMatchResult Match(MediaItem item, IReadOnlyList<CompiledRule> compiledRules)
+    public static RuleMatchResult Match(
+        MediaItem item,
+        IReadOnlyList<CompiledRule> compiledRules,
+        Stopwatch? batchDeadline = null,
+        TimeSpan batchTimeout = default)
     {
         ArgumentNullException.ThrowIfNull(item);
 
         foreach (var compiled in compiledRules)
         {
+            // 第二道防线闭环：已判定危险的规则在后续条目上直接跳过，
+            // 不再每条都白耗一次 MatchTimeout（N 个条目就浪费 N 秒）。
+            if (compiled.IsDangerous)
+            {
+                continue;
+            }
+
+            // 第三道防线闭环：总时限在规则循环内检查，而非只在条目之间检查，
+            // 否则一条含多个慢规则的条目就能突破整批时限。
+            if (batchDeadline is not null && batchTimeout > TimeSpan.Zero
+                && batchDeadline.Elapsed >= batchTimeout)
+            {
+                break;
+            }
+
             var text = CategoryRuleHelper.ExtractTargetText(
                 compiled.Rule.Target,
                 item.FileName,
@@ -110,7 +130,7 @@ public sealed class CategoryRuleEngine
                 break;
             }
 
-            var result = Match(item, compiledRules);
+            var result = Match(item, compiledRules, stopwatch, limit);
             results.Add(result);
 
             if (result.CategoryId.HasValue)

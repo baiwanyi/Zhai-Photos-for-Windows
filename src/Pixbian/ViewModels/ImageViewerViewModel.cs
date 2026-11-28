@@ -176,6 +176,9 @@ public sealed partial class ImageViewerViewModel : ObservableObject
 
         if (items.Count == 0)
         {
+            // 清空也要递增装载序号，使此前在途的解码结果一律过期，
+            // 否则旧条目解码完成后会把图重新塞进已无播放列表的查看器。
+            _loadSequence++;
             CurrentItem = null;
             SourceImage = null;
             return;
@@ -393,7 +396,7 @@ public sealed partial class ImageViewerViewModel : ObservableObject
             return;
         }
 
-        await ApplyExifOrientationAsync();
+        await ApplyExifOrientationAsync(sequence);
     }
 
     /// <summary>
@@ -436,19 +439,29 @@ public sealed partial class ImageViewerViewModel : ObservableObject
     }
 
     /// <summary>读取 EXIF 方向并校正显示角度，避免照片躺着或倒着显示；失败仅影响朝向。</summary>
-    private async Task ApplyExifOrientationAsync()
+    /// <param name="sequence">装载序号：await 之后必须复核，防止旧条目的 EXIF 结果污染新条目。</param>
+    private async Task ApplyExifOrientationAsync(int sequence)
     {
         if (CurrentItem is null)
         {
             return;
         }
 
+        var initialRotation = RotationDegrees;
+
         try
         {
             var metadata = await _metadataReader.ReadAsync(CurrentItem.Path);
 
-            // 元数据返回后才知悉 EXIF 方向，此时再校正显示角度。
-            if (metadata?.Orientation is { } orientation)
+            // 大图读取可达数百毫秒：期间用户可能已手动旋转或切到别处，此时不得覆盖。
+            if (sequence != _loadSequence || CurrentItem is null)
+            {
+                return;
+            }
+
+            // EXIF 只提供初始角度；用户已手动调整则以其输入为准。
+            if (metadata?.Orientation is { } orientation
+                && RotationDegrees == initialRotation)
             {
                 RotationDegrees = ExifOrientationToDegrees(orientation);
             }

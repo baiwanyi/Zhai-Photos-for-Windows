@@ -370,7 +370,13 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
             }
 
             var prefix = mapping.To.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return string.Concat(prefix, path.AsSpan(mapping.From.Length));
+            var suffix = path.AsSpan(mapping.From.Length);
+
+            // From 自带分隔符时，剩余部分从分隔符之后开始（如 "D:\Lib\" + "a.jpg"），
+            // 拼接必须补回一个分隔符，否则会得到 "E:\Mediaa.jpg" 导致路径全部失配。
+            return fromEndsWithSeparator
+                ? string.Concat(prefix, Path.DirectorySeparatorChar.ToString(), suffix)
+                : string.Concat(prefix, suffix);
         }
 
         return path;

@@ -103,6 +103,11 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
             {
                 Directory.CreateDirectory(_directory);
 
+                // InitializeAsync 契约允许重复调用：先清空指数与账本再重建，
+                // 否则第二次调用会把同一批文件的大小重复累加，误判超容并驱逐有效条目。
+                _entries.Clear();
+                _totalBytes = 0;
+
                 // 哈希分桶后条目分散在两级共 65536 个叶目录里，递归枚举一次性重建。
                 var options = new EnumerationOptions
                 {

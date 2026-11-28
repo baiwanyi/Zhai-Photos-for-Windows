@@ -116,7 +116,7 @@ public sealed partial class SettingsPage
         BackgroundMusicIndex = (int)ViewModel.SlideShowBackgroundMusic;
         BgmVolumeSlider.Value = ViewModel.SlideShowBackgroundMusicVolume * 100;
         ClipPresetSelector.SelectedIndex =
-            Array.IndexOf(ClipPresetOptions, ViewModel.SlideShowClipPresetSeconds);
+            Math.Max(0, Array.IndexOf(ClipPresetOptions, ViewModel.SlideShowClipPresetSeconds));
 
         // 开关不走绑定：视觉切换完全由用户交互驱动（回写绑定会造成点击迟钝），此处只做回填。
         IncludeVideosToggle.IsOn = ViewModel.SlideShowFullVideoPlayback;
@@ -150,8 +150,15 @@ public sealed partial class SettingsPage
     }
 
     /// <summary>背景音乐模式：切换即落盘，放映经 ApplySettings 推送即时生效。</summary>
-    private void OnBackgroundMusicSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private void OnBackgroundMusicSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (BackgroundMusicSelector.SelectedIndex < 0)
+        {
+            return;
+        }
+
         ViewModel.SlideShowBackgroundMusic = (BackgroundMusicMode)BackgroundMusicSelector.SelectedIndex;
+    }
 
     /// <summary>画面动画开关：切换即落盘，放映经 ApplySettings 推送即时生效。</summary>
     private void OnAnimationToggled(object sender, RoutedEventArgs e)
@@ -161,12 +168,26 @@ public sealed partial class SettingsPage
     }
 
     /// <summary>片段时长上限：切换即落盘，放映下次装载视频时按新档位计算区间。</summary>
-    private void OnClipPresetSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private void OnClipPresetSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ClipPresetSelector.SelectedIndex < 0)
+        {
+            return;
+        }
+
         ViewModel.SlideShowClipPresetSeconds = ClipPresetOptions[ClipPresetSelector.SelectedIndex];
+    }
 
     /// <summary>幻灯片间隔：切换即落盘，放映经 ApplySettings 推送即时生效。</summary>
-    private void OnSlideIntervalSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+    private void OnSlideIntervalSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SlideIntervalSelector.SelectedIndex < 0)
+        {
+            return;
+        }
+
         ViewModel.SlideShowIntervalSeconds = SlideIntervalOptions[SlideIntervalSelector.SelectedIndex];
+    }
 
     /// <summary>背景音乐音量：百分比换算为 0–1 落盘，放映经 ApplySettings 推送即时生效。</summary>
     private void OnBgmVolumeValueChanged(object sender, RangeBaseValueChangedEventArgs e)

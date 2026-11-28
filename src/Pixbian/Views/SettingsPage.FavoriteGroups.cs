@@ -87,7 +87,18 @@ public sealed partial class SettingsPage
             XamlRoot = XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        ContentDialogResult confirm;
+
+        try
+        {
+            confirm = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (confirm != ContentDialogResult.Primary)
         {
             return;
         }

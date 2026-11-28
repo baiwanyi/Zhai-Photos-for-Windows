@@ -178,6 +178,11 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
         {
             result = await dialog.ShowAsync();
         }
+        catch (OperationCanceledException)
+        {
+            // 退出时对话框被关闭属预期行为。
+            result = ContentDialogResult.None;
+        }
         finally
         {
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -239,7 +244,18 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
             XamlRoot = XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        ContentDialogResult confirm;
+
+        try
+        {
+            confirm = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (confirm != ContentDialogResult.Primary)
         {
             return;
         }
@@ -296,6 +312,10 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
         try
         {
             result = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            result = ContentDialogResult.None;
         }
         finally
         {
@@ -356,7 +376,18 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
             XamlRoot = XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        ContentDialogResult confirm;
+
+        try
+        {
+            confirm = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (confirm != ContentDialogResult.Primary)
         {
             return;
         }

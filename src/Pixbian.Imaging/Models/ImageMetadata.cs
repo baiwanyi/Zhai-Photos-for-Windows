@@ -78,9 +78,11 @@ public sealed record ImageMetadata
         ? $"{Width.Value} × {Height.Value}"
         : "—";
 
-    /// <summary>把秒数格式化为摄影惯例的快门文本。</summary>
+    /// <summary>把秒数格式化为摄影惯例的快门文本；非正数属损坏的 EXIF，显示占位符。</summary>
     private static string FormatShutter(double seconds) =>
-        seconds >= 1
-            ? $"{seconds.ToString("F1", CultureInfo.CurrentCulture)} 秒"
-            : $"1/{Math.Round(1 / seconds).ToString("F0", CultureInfo.CurrentCulture)} 秒";
+        seconds <= 0 || !double.IsFinite(seconds)
+            ? "—"
+            : seconds >= 1
+                ? $"{seconds.ToString("F1", CultureInfo.CurrentCulture)} 秒"
+                : $"1/{Math.Round(1 / seconds).ToString("F0", CultureInfo.CurrentCulture)} 秒";
 }

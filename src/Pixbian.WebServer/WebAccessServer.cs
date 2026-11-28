@@ -68,6 +68,15 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     [LoggerMessage(EventId = 7007, Level = LogLevel.Information,
         Message = "会话已登出：{RemoteIp}")]
     private static partial void LogLogout(ILogger logger, string remoteIp);
+
+    [LoggerMessage(EventId = 7008, Level = LogLevel.Warning,
+        Message = "连接处理发生未预期异常，已关闭连接。")]
+    private static partial void LogUnhandledClientException(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7009, Level = LogLevel.Warning,
+        Message = "拒绝非法 Host 头：{Host}（{RemoteIp}）")]
+    private static partial void LogBlockedHost(ILogger logger, string host, string remoteIp);
+
     private const int ThumbnailMaxEdge = 320;
 
     /// <summary>解码像素数默认上限：超过即拒绝（先读头校验，不真正解码）。</summary>
@@ -109,6 +118,9 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
     private IReadOnlyList<string> _libraryRoots = [];
+
+    /// <summary>释放标志：与「是否运行」分离，避免 Stop 后再 Start 被误判为已释放。</summary>
+    private volatile bool _disposed;
 
     /// <summary>在途连接任务表：供 StopAsync 等待收尾，避免停止后仍有连接读写已释放的资源。</summary>
     private readonly ConcurrentDictionary<Task, byte> _clientTasks = new();
@@ -172,7 +184,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     /// <param name="cancellationToken">取消令牌。</param>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_cts is not null, this);
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
         if (IsRunning)
         {
@@ -180,8 +192,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         }
 
         // 读取已启用的扫描源：纯 await 不做同步阻塞（README 禁止 sync-over-async）。
-        var folders = await _libraryFolders.GetAllAsync(cancellationToken).ConfigureAwait(false);
-        _libraryRoots = [.. folders.Where(f => f.IsEnabled).Select(f => f.Path)];
+        await RefreshLibraryRootsAsync(cancellationToken).ConfigureAwait(false);
 
         _cts = new CancellationTokenSource();
 
@@ -234,6 +245,11 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         await DrainClientTasksAsync().ConfigureAwait(false);
 
+        // Stop 只结束运行态，不置释放标志；清空 CTS 让「停止 → 再启动」可重建实例状态。
+        _cts?.Dispose();
+        _cts = null;
+        _acceptLoop = null;
+
         LogServerStopped(_logger);
     }
 
@@ -260,9 +276,18 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         await StopAsync().ConfigureAwait(false);
+        _disposed = true;
         _cts?.Dispose();
-        _connectionGate.Dispose();
+
+        // 排空有 5 秒上限，超时后仍可能有在途任务在其 finally 中 Release 槽位。
+        // SemaphoreSlim 仅持有惰性分配的等待句柄，省略 Dispose 不影响资源回收，
+        // 反而避免「Release 撞上已释放闸门」抛出 ObjectDisposedException。
     }
 
     /// <summary>解析绑定的本机地址：空白表示全部网卡；格式非法时抛异常（不静默回退，避免安全降级）。</summary>
@@ -364,6 +389,10 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         {
             // 连接级异常在处理函数内已按「连接终止」处理，这里只为等待其结束以便注销。
         }
+        catch (Exception)
+        {
+            // 释放阶段的竞态（如 ObjectDisposedException）不得逃逸为未观察的任务异常。
+        }
         finally
         {
             _clientTasks.TryRemove(task, out _);
@@ -413,7 +442,11 @@ public sealed partial class WebAccessServer : IAsyncDisposable
                     }
                     catch (BadRequestException)
                     {
-                        await WriteResponseAsync(stream, HttpResponse.Text(400, "Bad Request"), false)
+                        await WriteResponseAsync(
+                                stream,
+                                HttpResponse.Text(400, "Bad Request"),
+                                false,
+                                timeoutCts.Token)
                             .ConfigureAwait(false);
                         return;
                     }
@@ -436,12 +469,18 @@ public sealed partial class WebAccessServer : IAsyncDisposable
                 var isHead = request.Method == HttpMethodKind.Head;
                 var response = await HandleRequestAsync(request, timeoutCts.Token).ConfigureAwait(false);
 
-                await WriteResponseAsync(stream, response, isHead).ConfigureAwait(false);
+                await WriteResponseAsync(stream, response, isHead, timeoutCts.Token)
+                    .ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException)
         {
             // 超时、断连与套接字异常都按「连接终止」处理：不写响应、不记堆栈。
+        }
+        catch (Exception ex)
+        {
+            // 兜底：任何端点层面的意外异常（如解析畸形输入）都不得变成无响应的死连接。
+            LogUnhandledClientException(_logger, ex);
         }
         finally
         {
@@ -458,6 +497,78 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         ApplyCachePolicy(request.Path, response);
 
         return response;
+    }
+
+    /// <summary>
+    /// 校验 Host 头是否可信：只接受本机地址、绑定地址、ActiveUrls 列出的地址、本机名，
+    /// 以及不含点的单标签主机名（局域网常见，如手机经 mDNS 或测试客户端使用的名字）。
+    /// 含点的陌生域名与 IP 一律拒绝，阻断 DNS rebinding。
+    /// </summary>
+    private bool IsHostAllowed(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            // HTTP/1.0 与本地原始客户端可不带 Host；浏览器跨域请求必带该头，
+            // 因此放行缺失 Host 不会打开 DNS rebinding 通道。
+            return true;
+        }
+
+        var authority = host.Trim();
+
+        // 剥离可选端口：IPv6 用 [::1]:port，IPv4/主机名用 name:port。
+        var portSeparator = authority.StartsWith('[')
+            ? authority.IndexOf(']', StringComparison.Ordinal) + 1
+            : authority.IndexOf(':', StringComparison.Ordinal);
+
+        if (portSeparator > 0 && portSeparator < authority.Length && authority[portSeparator] == ':')
+        {
+            authority = authority[..portSeparator];
+        }
+
+        authority = authority.Trim('[', ']');
+
+        if (authority.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(authority, out _))
+        {
+            // IP 字面量：仅接受绑定地址与 ActiveUrls 中列出的本机地址。
+            if (authority.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return IsLocalAddress(authority);
+        }
+
+        // 单标签名（无点）视为本地局域网主机名放行；含点域名需显式列于 ActiveUrls/绑定地址。
+        if (!authority.Contains('.', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return ActiveUrls.Any(url =>
+            Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && uri.Host.Equals(authority, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>判断地址文本是否为本机绑定地址或已枚举的监听地址。</summary>
+    private bool IsLocalAddress(string addressText)
+    {
+        if (_bindAddress is not null
+            && _bindAddress.ToString().Equals(addressText, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var url in ActiveUrls)
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                && uri.Host.Equals(addressText, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>套用缓存策略：会话相关响应禁止被任何中间层缓存。</summary>
@@ -478,11 +589,19 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         }
     }
 
-    /// <summary>路由分发：限流与鉴权在此统一执行。</summary>
+    /// <summary>路由分发：Host 校验、限流与鉴权在此统一执行。</summary>
     private async Task<HttpResponse> DispatchRequestAsync(
         HttpRequest request,
         CancellationToken cancellationToken)
     {
+        // Host 头白名单：阻断 DNS rebinding（恶意网页把域名解析到本机 IP 后跨域读取收藏夹）。
+        // 放行本机地址、绑定地址、ActiveUrls 与单标签本地名（局域网主机名 / 测试客户端）。
+        if (!IsHostAllowed(request.Header("host")))
+        {
+            LogBlockedHost(_logger, request.Header("host"), AppLog.RedactIp(request.RemoteIp));
+            return HttpResponse.Json(403, """{"error":"Host 不被允许。"}""");
+        }
+
         // 健康检查不鉴权不限流，供网络探测使用。
         if (request.Path.Equals("/api/health", StringComparison.Ordinal))
         {
@@ -566,9 +685,21 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         try
         {
             using var document = JsonDocument.Parse(request.Body);
-            password = document.RootElement.GetProperty("password").GetString();
+            var root = document.RootElement;
+
+            // 根节点必须是对象且 password 必须是字符串或 null：
+            // GetProperty/GetString 遇到 Number/Array/Object 会抛 InvalidOperationException，
+            // 该异常不在下方捕获范围内，会成为无响应的死连接。
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("password", out var passwordElement)
+                || passwordElement.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            {
+                return Task.FromResult(HttpResponse.Json(400, """{"error":"请求格式不正确。"}"""));
+            }
+
+            password = passwordElement.GetString();
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException)
+        catch (JsonException)
         {
             return Task.FromResult(HttpResponse.Json(400, """{"error":"请求格式不正确。"}"""));
         }
@@ -640,14 +771,17 @@ public sealed partial class WebAccessServer : IAsyncDisposable
             return await HandleItemDetailAsync(segments[2], cancellationToken).ConfigureAwait(false);
         }
 
-        if (segments.Length == 2 && segments[0].Equals("thumb", StringComparison.Ordinal))
+        if (segments.Length == 2
+            && (segments[0].Equals("thumb", StringComparison.Ordinal)
+                || segments[0].Equals("media", StringComparison.Ordinal)))
         {
-            return await HandleThumbnailAsync(segments[1], cancellationToken).ConfigureAwait(false);
-        }
+            // 文件路径校验必须与列表查询读到同一份「已启用扫描源」状态：
+            // 共享期间增删扫描源时重读仓储，避免「列表可见但取不到文件」或旧目录被继续放行。
+            await RefreshLibraryRootsAsync(cancellationToken).ConfigureAwait(false);
 
-        if (segments.Length == 2 && segments[0].Equals("media", StringComparison.Ordinal))
-        {
-            return await HandleMediaAsync(request, segments[1], cancellationToken).ConfigureAwait(false);
+            return segments[0].Equals("thumb", StringComparison.Ordinal)
+                ? await HandleThumbnailAsync(segments[1], cancellationToken).ConfigureAwait(false)
+                : await HandleMediaAsync(request, segments[1], cancellationToken).ConfigureAwait(false);
         }
 
         LogNotFound(_logger, request.Path, AppLog.RedactIp(request.RemoteIp));
@@ -918,6 +1052,13 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         return output.ToArray();
     }
 
+    /// <summary>从仓储重读已启用的扫描源，刷新路径白名单快照。</summary>
+    private async Task RefreshLibraryRootsAsync(CancellationToken cancellationToken)
+    {
+        var folders = await _libraryFolders.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        _libraryRoots = [.. folders.Where(f => f.IsEnabled).Select(f => f.Path)];
+    }
+
     /// <summary>校验文件路径位于已启用的库目录内（纵深防御）。</summary>
     private bool IsPathAllowed(string path)
     {
@@ -966,31 +1107,28 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     private static long? ParseLong(string? value) =>
         long.TryParse(value, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
-    /// <summary>把响应写入套接字。</summary>
+    /// <summary>把响应写入套接字；写操作同样受连接超时令牌约束，防止慢读客户端永久占住槽位。</summary>
     private static async Task WriteResponseAsync(
         NetworkStream stream,
         HttpResponse response,
-        bool isHead)
+        bool isHead,
+        CancellationToken cancellationToken)
     {
         response.ApplySecurityHeaders();
         response.Headers["Connection"] = "close";
 
         var bytes = response.ToBytes(isHead);
-        await stream.WriteAsync(bytes, cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
-        if (response.BodyStream is not null)
+        // BodyStream 在写头之前即进入 using：客户端收到头前断开也不会泄漏文件句柄。
+        await using var body = response.BodyStream;
+        await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+
+        if (body is not null && !isHead)
         {
-            await using (response.BodyStream)
-            {
-                if (!isHead)
-                {
-                    await response.BodyStream
-                        .CopyToAsync(stream, FileStreamBufferSize, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-            }
+            await body.CopyToAsync(stream, FileStreamBufferSize, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 }

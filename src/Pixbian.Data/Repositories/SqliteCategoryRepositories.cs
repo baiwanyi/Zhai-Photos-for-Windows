@@ -62,18 +62,14 @@ public sealed class SqliteCategoryRepository : ICategoryRepository
         using var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-        var existing = await FindByNameAsync(connection, name, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (existing is not null)
-        {
-            return existing;
-        }
-
         using var command = connection.CreateCommand();
+
+        // 原子幂等写入：先查后插在并发下会让两次调用都通过检查、第二次 INSERT 撞 UNIQUE 异常。
+        // ON CONFLICT DO UPDATE SET name=name 保留既有行不变并返回它，消除 TOCTOU 竞态。
         command.CommandText = """
             INSERT INTO categories (name, color, sort_order)
             VALUES (@name, @color, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))
+            ON CONFLICT(name) DO UPDATE SET name = excluded.name
             RETURNING id, name, color, sort_order, is_enabled;
             """;
 

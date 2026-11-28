@@ -14,6 +14,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pixbian.Core.Models;
+using Pixbian.Core.Services;
 using Pixbian.Core.Utilities;
 
 namespace Pixbian.Core.Abstractions;
@@ -231,6 +232,12 @@ public sealed class JsonSettingsService : ISettingsService, IDisposable
 
         var interval = Math.Clamp(settings.SlideShowIntervalSeconds, 1, 3600);
 
+        // 片段档位只允许预设值：损坏配置里的 0/负数会产生零长/负长片段，
+        // 超大值则让片段远超 120 秒上限。
+        var clipPreset = ClipRangePlanner.PresetOptions.Contains(settings.SlideShowClipPresetSeconds)
+            ? settings.SlideShowClipPresetSeconds
+            : 60;
+
         var transition = Enum.IsDefined(settings.SlideShowTransition)
             ? settings.SlideShowTransition
             : SlideShowTransitionMode.Slide;
@@ -258,6 +265,7 @@ public sealed class JsonSettingsService : ISettingsService, IDisposable
             ViewMode = viewMode,
             ThumbnailSize = thumbnailSize,
             SlideShowIntervalSeconds = interval,
+            SlideShowClipPresetSeconds = clipPreset,
             SlideShowOrder = order,
             SlideShowTransition = transition,
             ViewerWheelMode = wheelMode,

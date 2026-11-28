@@ -334,13 +334,17 @@ public sealed partial class ShortViewModel : ObservableObject, IDisposable
 
             IsFavorite = target;
 
-            // 同步替换候选池中的条目：下一轮播放同一视频时收藏态不回退。
+            // 只生成一个新实例并同时写入候选池与当前项：
+            // record 的 with 每次都产生新对象，若两处各建一个，ReferenceEquals 守卫在第二次
+            // 切换时恒为 false，候选池不再更新，切走再切回收藏态会回退。
+            var updated = item with { IsFavorite = target };
+
             if ((uint)_playlistIndex < (uint)_playlist.Count && ReferenceEquals(_playlist[_playlistIndex], item))
             {
-                _playlist[_playlistIndex] = item with { IsFavorite = target };
+                _playlist[_playlistIndex] = updated;
             }
 
-            CurrentItem = item with { IsFavorite = target };
+            CurrentItem = updated;
         });
     }
 

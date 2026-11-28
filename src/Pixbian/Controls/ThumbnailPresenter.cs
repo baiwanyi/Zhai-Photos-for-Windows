@@ -427,10 +427,6 @@ public sealed class ThumbnailPresenter : Control
             _pendingFadeIn = false;
         }
 
-        // 终值总由状态自身的 Setters 应用——它是唯一权威，
-        // 容器回收复用时靠它直接恢复，不依赖任何动画。
-        _ = VisualStateManager.GoToState(this, name, false);
-
         // 只有「骨架 → 图片」这一次跃迁才切终值。判据必须是「上一次是 Loading」而非
         // 「上一次不是 Loaded」：后者会把「滚入一个已加载的条目」也算作跃迁，
         // 滚动时每张图都要重切一次，正是「图片显示后还闪」的直接来源。
@@ -447,6 +443,12 @@ public sealed class ThumbnailPresenter : Control
             _appliedState = State;
             return;
         }
+
+        // 终值总由状态自身的 Setters 应用——它是唯一权威，
+        // 容器回收复用时靠它直接恢复，不依赖任何动画。
+        // 必须在上面的挂起分支之后执行：否则 State 先于 Source 到达时会提前把
+        // ImageLayer 置全亮、骨架层隐藏，闪出空白一帧，挂起机制随之失效。
+        _ = VisualStateManager.GoToState(this, name, false);
 
         // 内容已可绘制（ImageOpened 已触发）：完成切换。
         if (isSkeletonToImage)

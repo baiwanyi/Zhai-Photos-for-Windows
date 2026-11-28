@@ -16,11 +16,12 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using Pixbian.Core.Abstractions;
-using System.Net.Sockets;
 using Pixbian.Core.Models;
 using Pixbian.Core.Services;
 using Pixbian.Core.Utilities;
@@ -1089,11 +1090,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         const int Length = 6;
         Span<char> buffer = stackalloc char[Length];
-        buffer[0] = (char)('1' + Random.Shared.Next(9));
+
+        // 访问密码属认证凭据，必须用 CSPRNG：Random.Shared 是伪随机，
+        // 状态可由足够多的输出反推，进而预测后续生成的密码。
+        buffer[0] = (char)('1' + RandomNumberGenerator.GetInt32(9));
 
         for (var i = 1; i < Length; i++)
         {
-            buffer[i] = (char)('0' + Random.Shared.Next(10));
+            buffer[i] = (char)('0' + RandomNumberGenerator.GetInt32(10));
         }
 
         return new string(buffer);

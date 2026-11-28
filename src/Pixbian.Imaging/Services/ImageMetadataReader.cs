@@ -63,18 +63,20 @@ public sealed class ImageMetadataReader : IImageMetadataReader
         var ifd0 = directories.OfType<ExifIfd0Directory>().FirstOrDefault();
         var gps = directories.OfType<GpsDirectory>().FirstOrDefault();
 
-        Rational? widthRational = subIfd?.GetRational(ExifSubIfdDirectory.TagExifImageWidth)
-            ?? ifd0?.GetRational(ExifIfd0Directory.TagImageWidth);
+        // 尺寸标签在 EXIF 中是 SHORT/LONG 整数，不是 Rational；用 GetRational 取恒为 null，
+        // 会导致详情面板的宽高长期缺失。这里统一按整数读取。
+        var width = ReadInt32(subIfd, ExifSubIfdDirectory.TagExifImageWidth)
+            ?? ReadInt32(ifd0, ExifIfd0Directory.TagImageWidth);
 
-        Rational? heightRational = subIfd?.GetRational(ExifSubIfdDirectory.TagExifImageHeight)
-            ?? ifd0?.GetRational(ExifIfd0Directory.TagImageHeight);
+        var height = ReadInt32(subIfd, ExifSubIfdDirectory.TagExifImageHeight)
+            ?? ReadInt32(ifd0, ExifIfd0Directory.TagImageHeight);
 
         var takenAt = ReadTakenAt(subIfd, ifd0);
 
         return new ImageMetadata
         {
-            Width = ToInt(widthRational),
-            Height = ToInt(heightRational),
+            Width = PositiveInt(width),
+            Height = PositiveInt(height),
             TakenAt = takenAt,
             CameraMake = TrimOrNull(ifd0?.GetString(ExifIfd0Directory.TagMake)),
             CameraModel = TrimOrNull(ifd0?.GetString(ExifIfd0Directory.TagModel)),
@@ -129,11 +131,20 @@ public sealed class ImageMetadataReader : IImageMetadataReader
         return directory.TryGetInt32(tagType, out var value) ? value : null;
     }
 
-    private static int? ToInt(Rational? rational) =>
-        rational is { Denominator: not 0 } r ? (int)Math.Round(r.ToDouble()) : null;
+    private static int? PositiveInt(int? value) => value is > 0 ? value : null;
 
-    private static double? ToDouble(Rational? rational) =>
-        rational is { Denominator: not 0 } r ? r.ToDouble() : null;
+    private static double? ToDouble(Rational? rational)
+    {
+        if (rational is not { Denominator: not 0 } r)
+        {
+            return null;
+        }
+
+        var value = r.ToDouble();
+
+        // 光圈/快门/焦距都应为正数；脏数据中的 0 或负值会让界面显示「1/∞ 秒」等误导文本。
+        return value > 0 && double.IsFinite(value) ? value : null;
+    }
 
     private static string? TrimOrNull(string? value)
     {

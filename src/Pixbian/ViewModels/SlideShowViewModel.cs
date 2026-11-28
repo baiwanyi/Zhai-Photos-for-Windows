@@ -200,6 +200,7 @@ public sealed partial class SlideShowViewModel : ObservableObject, IDisposable
         }
 
         PlayOrder = settings.SlideShowOrder;
+        _sequencer.SetOrder(PlayOrder);
         IsSilentPlayback = settings.SlideShowSilentPlayback;
         Transition = settings.SlideShowTransition;
         IsFullVideoPlayback = settings.SlideShowFullVideoPlayback;

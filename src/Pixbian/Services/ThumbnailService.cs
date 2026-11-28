@@ -215,11 +215,28 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
 
                 if (encodedBytes is null)
                 {
-                    // 超时只在等待侧收口（WaitAsync），不取消内部任务：挂死的 IO 由其自然终局，
-                    // 关键是及时释放信号量槽位让管线自愈。内部任务无人等待，不会抛未观察异常。
-                    encodedBytes = await Task.Run(() => EncodeThumbnailAsync(path, bucket), cancellationToken)
-                        .WaitAsync(EncodeTimeout, cancellationToken)
-                        .ConfigureAwait(false);
+                    // 超时只在等待侧收口（WaitAsync），及时释放信号量槽位让管线自愈。
+                    // 内部编码任务无人 await，必须挂观察续体吞掉其异常，
+                    // 否则 faulted Task 被 GC 时触发 UnobservedTaskException 污染日志。
+                    using var encodeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var encodeTask = Task.Run(() => EncodeThumbnailAsync(path, bucket), encodeCts.Token);
+
+                    _ = encodeTask.ContinueWith(
+                        completed => _ = completed.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+
+                    try
+                    {
+                        encodedBytes = await encodeTask.WaitAsync(EncodeTimeout, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // 超时或取消后不再等待残留任务，但发信号让其尽早退出。
+                        await encodeCts.CancelAsync().ConfigureAwait(false);
+                    }
 
                     if (encodedBytes is not null && _diskCache is not null)
                     {

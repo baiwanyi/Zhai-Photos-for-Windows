@@ -17,19 +17,23 @@ namespace Pixbian.Core.Services;
 /// <summary>幻灯片播放序列器：推进游标与洗牌，不感知媒体内容。</summary>
 public sealed class SlideShowSequencer
 {
-    private readonly SlideShowPlayOrder _order;
+    private SlideShowPlayOrder _order;
 
     private int _count;
     private int _current;
     private int[] _shuffleOrder = [];
     private int _shuffleCursor;
 
-    /// <summary>初始化序列器；播放顺序在构造时固定，运行期变更顺序由调用方重建实例或重新 Reset。</summary>
+    /// <summary>初始化序列器；运行期变更顺序由调用方通过 SetOrder 同步到序列器。</summary>
     /// <param name="order">播放顺序。</param>
     public SlideShowSequencer(SlideShowPlayOrder order)
     {
         _order = order;
     }
+
+    /// <summary>运行期变更播放顺序：设置页切换随机/循环后立即作用于后续推进。</summary>
+    /// <param name="order">新的播放顺序。</param>
+    public void SetOrder(SlideShowPlayOrder order) => _order = order;
 
     /// <summary>当前条目索引；未装载时为 0。</summary>
     public int Current => _current;
@@ -87,6 +91,14 @@ public sealed class SlideShowSequencer
         if (_order == SlideShowPlayOrder.Loop)
         {
             _current = (_current + 1) % _count;
+            return true;
+        }
+
+        // 单条目随机放映：洗牌序列长度为 1，推进下标会越界。
+        // 语义与循环序一致（指向自身且继续放映），不能中断。
+        if (_count == 1)
+        {
+            _current = _shuffleOrder.Length == 1 ? _shuffleOrder[0] : _current;
             return true;
         }
 

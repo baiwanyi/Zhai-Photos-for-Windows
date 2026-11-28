@@ -238,7 +238,19 @@ public sealed partial class MainWindow
             XamlRoot = RootGrid.XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        ContentDialogResult confirm;
+
+        try
+        {
+            confirm = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // 应用退出/XamlRoot 拆除时对话框会被取消，属预期行为。
+            return;
+        }
+
+        if (confirm != ContentDialogResult.Primary)
         {
             return;
         }
@@ -275,7 +287,18 @@ public sealed partial class MainWindow
         dialog.IsPrimaryButtonEnabled = IsValidFolderName(initialText);
         input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = IsValidFolderName(input.Text);
 
-        return await dialog.ShowAsync() == ContentDialogResult.Primary && IsValidFolderName(input.Text)
+        ContentDialogResult result;
+
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+
+        return result == ContentDialogResult.Primary && IsValidFolderName(input.Text)
             ? input.Text.Trim()
             : null;
     }
@@ -288,13 +311,20 @@ public sealed partial class MainWindow
     /// <summary>弹出轻量提示对话框。</summary>
     private async Task ShowInfoDialogAsync(string message)
     {
-        await new ContentDialog
+        try
         {
-            Title = "提示",
-            Content = message,
-            CloseButtonText = "确定",
-            XamlRoot = RootGrid.XamlRoot
-        }.ShowAsync();
+            await new ContentDialog
+            {
+                Title = "提示",
+                Content = message,
+                CloseButtonText = "确定",
+                XamlRoot = RootGrid.XamlRoot
+            }.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // 退出时对话框被关闭属预期行为。
+        }
     }
 
     /// <summary>右键菜单「移除」：二次确认后移除扫描源并清理其索引记录。</summary>
@@ -315,7 +345,18 @@ public sealed partial class MainWindow
             XamlRoot = RootGrid.XamlRoot
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        ContentDialogResult confirm;
+
+        try
+        {
+            confirm = await dialog.ShowAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (confirm != ContentDialogResult.Primary)
         {
             return;
         }

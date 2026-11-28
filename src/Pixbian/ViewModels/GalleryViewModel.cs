@@ -235,7 +235,7 @@ public sealed partial class GalleryViewModel : ObservableObject, IDisposable
     {
         _kindFilter = kind;
         ResetFavoriteGroupFilter();
-        OnPropertyChanged(nameof(PageTitle));
+        NotifyFilterChanged();
         return ReloadAsync();
     }
 
@@ -245,7 +245,7 @@ public sealed partial class GalleryViewModel : ObservableObject, IDisposable
     {
         _onlyFavorites = onlyFavorites;
         ResetFavoriteGroupFilter();
-        OnPropertyChanged(nameof(PageTitle));
+        NotifyFilterChanged();
         return ReloadAsync();
     }
 
@@ -399,9 +399,16 @@ public sealed partial class GalleryViewModel : ObservableObject, IDisposable
             }
 
             // 收藏夹视图下取消收藏：条目已不符合「收藏夹内容」的列表语义，原地移除而非保留显示。
+            // 必须与删除链路一致地同步缩略图调度、选中态与派生统计，否则空状态不显示、
+            // 页头数字陈旧，且已离开集合的条目仍占着解码槽位。
             if (_onlyFavorites && !target)
             {
+                item.CancelPendingLoad();
                 Items.RemoveAt(index);
+                _scheduler.Remove(item);
+                JustifiedSelection.Remove(item);
+                OnPropertyChanged(nameof(ItemCount));
+                _ = RefreshStatisticsAsync(_loadSequence);
                 return;
             }
 
@@ -470,6 +477,19 @@ public sealed partial class GalleryViewModel : ObservableObject, IDisposable
     {
         var oldPath = item.Item.Path;
         var directory = Path.GetDirectoryName(oldPath) ?? string.Empty;
+
+        // 只接受单个合法文件名：Windows 下 Path.Combine 遇到 @"..\x.jpg" 会解析到上级目录，
+        // 遇到绝对路径会直接丢弃 directory，导致照片被移出库区且索引路径失配。
+        if (string.IsNullOrWhiteSpace(newName)
+            || newName is "." or ".."
+            || newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || newName.Contains(Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || newName.Contains(Path.AltDirectorySeparatorChar, StringComparison.Ordinal)
+            || !string.Equals(Path.GetFileName(newName), newName, StringComparison.Ordinal))
+        {
+            return "文件名不合法：不能包含路径分隔符或非法字符。";
+        }
+
         var newPath = Path.Combine(directory, newName);
 
         if (File.Exists(newPath))

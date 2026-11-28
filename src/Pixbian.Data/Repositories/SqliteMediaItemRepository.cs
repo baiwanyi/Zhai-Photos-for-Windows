@@ -261,7 +261,7 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
                 {{SelectColumns}}
                 WHERE {{BuildFilter(command.Parameters, query, searchPattern, directoryFilter)}}
                   AND random_rank >= @cursor
-                ORDER BY random_rank
+                ORDER BY random_rank, id
                 LIMIT @take;
                 """;
 

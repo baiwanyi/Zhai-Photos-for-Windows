@@ -12,6 +12,7 @@
 
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using Pixbian.Media.Models;
 
 namespace Pixbian.Media.Services;
@@ -42,6 +43,13 @@ public sealed class VideoMetadataReader : IVideoMetadataReader
 
             cancellationToken.ThrowIfCancellationRequested();
 
+            // 基础属性全为 0 说明不是可播放视频（或占位文件）；在创建昂贵的 MediaClip 之前退出，
+            // 避免对非视频文件白白付出一次媒体图解析成本。
+            if (properties.Width == 0 && properties.Height == 0 && properties.Duration == TimeSpan.Zero)
+            {
+                return null;
+            }
+
             string? videoCodec = null;
             string? audioCodec = null;
             double? frameRate = null;
@@ -70,14 +78,11 @@ public sealed class VideoMetadataReader : IVideoMetadataReader
             catch (Exception ex) when (ex is NotSupportedException
                                           or InvalidOperationException
                                           or IOException
-                                          or ArgumentException)
+                                          or ArgumentException
+                                          or COMException)
             {
                 // 编码信息不可用时保留基础属性，不整体失败。
-            }
-
-            if (properties.Width == 0 && properties.Height == 0 && properties.Duration == TimeSpan.Zero)
-            {
-                return null;
+                // Media Foundation 对损坏/不支持的容器抛 COMException，必须在此降级。
             }
 
             return new VideoMetadata
@@ -99,7 +104,8 @@ public sealed class VideoMetadataReader : IVideoMetadataReader
                                       or IOException
                                       or ArgumentException
                                       or NotSupportedException
-                                      or InvalidOperationException)
+                                      or InvalidOperationException
+                                      or COMException)
         {
             return null;
         }

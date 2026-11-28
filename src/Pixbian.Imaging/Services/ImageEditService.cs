@@ -12,6 +12,9 @@
 using System.IO;
 using System.Threading;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Metadata.Profiles.Exif;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 
@@ -167,14 +170,34 @@ public sealed class ImageEditService : IImageEditService
         Action<Image<Rgba32>> transform,
         CancellationToken cancellationToken)
     {
-        await Task.Run(() =>
+        // 目标格式白名单前置：不支持的扩展名在付出一次 50MP 解码成本之前就快速失败。
+        var extension = Path.GetExtension(destinationPath);
+        var isJpeg = extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase);
+        var isPng = extension.Equals(".png", StringComparison.OrdinalIgnoreCase);
+
+        if (!isJpeg && !isPng)
+        {
+            throw new NotSupportedException(
+                $"不支持输出到 {extension} 格式，编辑结果请保存为 JPG 或 PNG。");
+        }
+
+        // 目标目录同样前置创建，避免解码完成后才因目录不存在而失败。
+        var directory = Path.GetDirectoryName(destinationPath);
+
+        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        await Task.Run(async () =>
         {
             // 单次打开源文件，读头校验与解码共用同一句柄：
             // 既消除「校验与解码之间文件被替换」的 TOCTOU 窗口，也省掉一次打开与路径解析。
-            using var source = File.OpenRead(sourcePath);
+            await using var source = File.OpenRead(sourcePath);
 
             // 先读头校验尺寸：解码炸弹（声明超大画布的畸形图）会在 Load 时一次性吃光内存。
-            var info = Image.Identify(source);
+            var info = await Image.IdentifyAsync(source, cancellationToken).ConfigureAwait(false);
 
             if (info is null || (long)info.Width * info.Height > MaxDecodedPixels)
             {
@@ -182,36 +205,62 @@ public sealed class ImageEditService : IImageEditService
                     $"图像尺寸超出处理上限：{info?.Width ?? 0}×{info?.Height ?? 0}。");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             source.Position = 0;
 
-            using var image = Image.Load<Rgba32>(source);
+            using var image = await Image.LoadAsync<Rgba32>(source, cancellationToken)
+                .ConfigureAwait(false);
+
             transform(image);
 
-            var directory = Path.GetDirectoryName(destinationPath);
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            // 调用方传入的旋转角度已包含 EXIF 方向校正，像素已被摆正；
+            // 若仍保留旧的 Orientation 标签，支持 EXIF 的查看器会再转一次，故归一为 1。
+            var exif = image.Metadata.ExifProfile;
+
+            if (exif is not null)
             {
-                Directory.CreateDirectory(directory);
+                exif.SetValue(ExifTag.Orientation, (ushort)1);
             }
 
-            // 照片编辑结果仅输出到 JPEG 与 PNG：前者用于照片（体积小），后者用于需要无损的场景。
-            // 其余格式（如 HEIC、WebP）的编码依赖与许可情况各异，暂不提供写回能力。
-            var extension = Path.GetExtension(destinationPath);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            if (extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+            // 解码与校验全部通过后才创建目标文件：CreateNew 保证绝不覆盖任何已存在文件
+            // （含指向源文件的硬链接/junction），这是「非破坏性编辑」底线的最后一道防线。
+            // 编码失败时删除刚创建的半成品，避免留下损坏文件。
+            await using var destination = new FileStream(
+                destinationPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            try
             {
-                image.SaveAsJpeg(destinationPath);
-                return;
+                if (isJpeg)
+                {
+                    await image.SaveAsJpegAsync(destination, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await image.SaveAsPngAsync(destination, cancellationToken).ConfigureAwait(false);
+                }
             }
-
-            if (extension.Equals(".png", StringComparison.OrdinalIgnoreCase))
+            catch
             {
-                image.SaveAsPng(destinationPath);
-                return;
-            }
+                await destination.DisposeAsync().ConfigureAwait(false);
 
-            throw new NotSupportedException(
-                $"不支持输出到 {extension} 格式，编辑结果请保存为 JPG 或 PNG。");
+                try
+                {
+                    File.Delete(destinationPath);
+                }
+                catch (IOException)
+                {
+                    // 清理失败不影响原始异常的上抛。
+                }
+
+                throw;
+            }
         }, cancellationToken).ConfigureAwait(false);
     }
 
