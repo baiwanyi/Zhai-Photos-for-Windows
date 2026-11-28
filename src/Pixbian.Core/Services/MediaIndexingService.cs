@@ -9,9 +9,12 @@
  *          目录不可访问会让其子树的条目从「本次发现集合」中缺席，此时对账会把这些仍然存在
  *          的条目误判为失效并连带删除收藏、分类与分组关系，属不可逆损失；
  *          宁可留下僵尸条目（待下次成功扫描清理），也绝不误删；
+ *          【节流】规模化扫描必须逐批让出 IO：连续满负荷推进会把磁盘与写锁吃满，
+ *          用户此间浏览图库、翻页或开文件夹都会表现为卡顿甚至卡死；节流只影响总时长，不影响结果；
  *          IsFavorite、Rating、CategoryId 等用户数据的覆盖由仓储层拦截，本服务不感知。
  */
 
+using System.Diagnostics;
 using System.IO;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
@@ -27,21 +30,44 @@ public sealed class MediaIndexingService
     /// <summary>对账删除的批大小：失效条目按批提交，内存占用与子树规模解耦。</summary>
     private const int ReconcileDeleteBatchSize = 500;
 
+    /// <summary>累计写入达到该条数后才开始批间让出。</summary>
+    /// <remarks>
+    /// 几千条的目录本就一两秒完成，额外等待只会让「添加文件夹」变钝；
+    /// 只有规模化扫描才会长时间与前台争磁盘与数据库写锁，此时才需要主动减速。
+    /// </remarks>
+    private const int ThrottleStartCount = 2000;
+
+    /// <summary>让出比例：按本批（枚举 + 写入）耗时的一半让出，使占空比稳定在五成左右。</summary>
+    /// <remarks>
+    /// 用比例而非固定时长：快盘上批周期短、让出随之变短，慢盘上批周期长、让出同步变长，
+    /// 两种情况都能把占空比压在同一个量级；固定时长要么在慢盘上形同虚设，要么在快盘上白等。
+    /// </remarks>
+    private const double ThrottleRatio = 0.5;
+
+    /// <summary>单批让出的上限：极慢的目录（网络盘、休眠盘）上批周期很长，不让前台等太久。</summary>
+    private static readonly TimeSpan DefaultThrottleMaxDelay = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>低于该值的让出不值得付出计时器开销，直接略过。</summary>
+    private static readonly TimeSpan MinThrottleDelay = TimeSpan.FromMilliseconds(10);
+
     private readonly IMediaItemRepository _mediaItems;
     private readonly ILibraryFolderRepository _libraryFolders;
     private readonly TimeProvider _timeProvider;
     private readonly IMediaFileEnumerator _fileEnumerator;
+    private readonly TimeSpan _throttleMaxDelay;
 
     /// <summary>初始化索引服务。</summary>
     /// <param name="mediaItems">媒体条目仓储。</param>
     /// <param name="libraryFolders">扫描源仓储。</param>
     /// <param name="timeProvider">时间提供器；为空时使用系统时间。</param>
     /// <param name="fileEnumerator">文件枚举器；为空时使用真实文件系统实现，仅供测试注入。</param>
+    /// <param name="throttleMaxDelay">规模化扫描的单批让出上限；为空时用默认值，<see cref="TimeSpan.Zero"/> 表示关闭节流（仅测试使用）。</param>
     public MediaIndexingService(
         IMediaItemRepository mediaItems,
         ILibraryFolderRepository libraryFolders,
         TimeProvider? timeProvider = null,
-        IMediaFileEnumerator? fileEnumerator = null)
+        IMediaFileEnumerator? fileEnumerator = null,
+        TimeSpan? throttleMaxDelay = null)
     {
         ArgumentNullException.ThrowIfNull(mediaItems);
         ArgumentNullException.ThrowIfNull(libraryFolders);
@@ -50,6 +76,7 @@ public sealed class MediaIndexingService
         _libraryFolders = libraryFolders;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _fileEnumerator = fileEnumerator ?? FileSystemMediaFileEnumerator.Instance;
+        _throttleMaxDelay = throttleMaxDelay ?? DefaultThrottleMaxDelay;
     }
 
     /// <summary>扫描指定扫描源并同步索引。</summary>
@@ -74,6 +101,9 @@ public sealed class MediaIndexingService
         var inaccessibleDirectories = new InaccessibleDirectoryCounter();
         var indexed = 0;
 
+        // 批周期计时起点：含「枚举满一批」与「写入这一批」的整段时间，节流按它的比例让出。
+        var batchCycleStarted = Stopwatch.GetTimestamp();
+
         foreach (var file in _fileEnumerator.Enumerate(root, inaccessibleDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -91,6 +121,11 @@ public sealed class MediaIndexingService
             indexed += batch.Count;
             batch.Clear();
             progress?.Report(new IndexingProgress(indexed));
+
+            // 规模化扫描时逐批让出：写锁释放后留出窗口，前台浏览的查询与缩略图解码才排得上。
+            await ThrottleAsync(indexed, Stopwatch.GetElapsedTime(batchCycleStarted), cancellationToken)
+                .ConfigureAwait(false);
+            batchCycleStarted = Stopwatch.GetTimestamp();
         }
 
         if (batch.Count > 0)
@@ -104,6 +139,12 @@ public sealed class MediaIndexingService
         // 存在不可访问目录时放弃对账：其子树的条目本次不会被发现，
         // 照常对账会把它们误判为失效并连带删除收藏、分类与分组关系（不可逆）。
         var skippedReconcile = inaccessibleDirectories.Count > 0;
+
+        // 写入已完成、进入对账：大库重扫时这一段同样可能持续很久，界面据此切换提示文案。
+        if (!skippedReconcile)
+        {
+            progress?.Report(new IndexingProgress(indexed, IndexingPhase.Reconciling));
+        }
 
         var removed = skippedReconcile
             ? 0
@@ -174,9 +215,14 @@ public sealed class MediaIndexingService
                 continue;
             }
 
+            var deleteStarted = Stopwatch.GetTimestamp();
             await _mediaItems.DeleteByPathsAsync(stale, cancellationToken).ConfigureAwait(false);
             removed += stale.Count;
             stale.Clear();
+
+            // 对账同样按批让出：批量删除会连续持有写锁，大库首次对账时前台查询会被拖住。
+            await ThrottleAsync(removed, Stopwatch.GetElapsedTime(deleteStarted), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         if (stale.Count > 0)
@@ -186,5 +232,35 @@ public sealed class MediaIndexingService
         }
 
         return removed;
+    }
+
+    /// <summary>规模化扫描的批间让出：累计工作量不足阈值时直接返回，让出时长封顶且可经构造关闭。</summary>
+    /// <param name="processed">本次累计处理条数（写入或删除）。</param>
+    /// <param name="elapsed">本批实际耗时（枚举 + 写入，或单次批量删除）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <remarks>
+    /// 让出只降低本任务的平均占空比，不改变处理结果与顺序；取消令牌直接作用于等待，
+    /// 故用户在索引期间关闭窗口或取消任务时不会因为节流而多等。
+    /// </remarks>
+    private async Task ThrottleAsync(int processed, TimeSpan elapsed, CancellationToken cancellationToken)
+    {
+        if (processed < ThrottleStartCount || _throttleMaxDelay <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        var delay = elapsed * ThrottleRatio;
+
+        if (delay > _throttleMaxDelay)
+        {
+            delay = _throttleMaxDelay;
+        }
+
+        if (delay < MinThrottleDelay)
+        {
+            return;
+        }
+
+        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
     }
 }

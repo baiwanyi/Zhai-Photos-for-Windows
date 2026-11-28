@@ -179,7 +179,11 @@ public sealed partial class GalleryPage
                 element.DataContext = item;
             }
 
-            var size = ViewModel.ThumbnailSize;
+            // 行高随视口宽度自适应后不再等于档位值：解码尺寸必须跟实际行高走，
+            // 否则宽窗口下会按旧档位解码、再放大显示而发虚。
+            var size = JustifiedLayoutCore is { } justifiedLayout
+                ? (int)Math.Round(justifiedLayout.RowHeight)
+                : ViewModel.ThumbnailSize;
             var estimatedWidth = size * Math.Clamp(item.AspectRatio, 1.0, 2.0);
             item.SetDisplaySize(estimatedWidth, size);
 

@@ -23,6 +23,16 @@
     <PackageReference Include="SixLabors.ImageSharp" Version="$(ImageSharpVersion)" />
   </ItemGroup>
 
+  <!--
+    前端产物作为嵌入资源打进程序集，LogicalName 统一扁平为 web/文件名：
+    运行期按 "/文件名" 查表，不接受拼接路径，天然免疫目录遍历（也不读磁盘）。
+    注意 dist 是构建产物且已入库——改了 Web\src 必须先在 Web 目录执行 pnpm run build，
+    否则二进制里仍是旧页面；src / tools / node_modules 一律不嵌入。
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="Web\dist\*.*" LogicalName="web/%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Pixbian.Core\Pixbian.Core.csproj" />
   </ItemGroup>

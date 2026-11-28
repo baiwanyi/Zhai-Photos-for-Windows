@@ -56,6 +56,23 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SaveAsync_访问密码明文_与哈希同级保护且读回一致()
+    {
+        // 明文只用于界面回显，但它本身就能直接登录，落盘必须与哈希同样受保护。
+        var service = new JsonSettingsService(_settingsPath, new StubProtector());
+
+        await service.SaveAsync(new AppSettings { WebPasswordPlain = "482915" });
+
+        var onDisk = await File.ReadAllTextAsync(_settingsPath);
+        Assert.DoesNotContain("482915", onDisk, StringComparison.Ordinal);
+
+        var reader = new JsonSettingsService(_settingsPath, new StubProtector());
+        await reader.LoadAsync();
+
+        Assert.Equal("482915", reader.Current.WebPasswordPlain);
+    }
+
+    [Fact]
     public async Task LoadAsync_受保护哈希_解密后恢复明文()
     {
         var hash = PlainHash;

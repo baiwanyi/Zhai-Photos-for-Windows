@@ -85,6 +85,12 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
 
         InitializeComponent();
 
+        // 索引进度提示条由代码插入：见 CreateIndexingInfoBar 的说明。
+        CreateIndexingInfoBar();
+
+        // 等高视图行高随视口宽度自适应：窗口最大化后图片同步变大，而不是单纯多塞几张。
+        JustifiedView.SizeChanged += (_, _) => UpdateJustifiedRowHeight();
+
         // F5 快捷键从头开始幻灯片播放。
         KeyDown += OnGalleryPageKeyDown;
 
@@ -118,6 +124,57 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
 
     /// <summary>承载本页的主窗口，用于打开图片查看器。</summary>
     public MainWindow Owner { get; set; } = null!;
+
+    /// <summary>索引进度提示条（代码构建，XAML 中不存在对应元素）。</summary>
+    private InfoBar? _indexingInfoBar;
+
+    /// <summary>在页头与内容区之间插入索引进度提示条。</summary>
+    /// <remarks>
+    /// 代码构建而非写进 XAML：本项目的 XAML 产物曾多次出现 XBF 与连接点代码不同步、
+    /// 新增元素后启动即在 Connect 强转处崩溃的问题；代码建控件不产生连接点，形态也更可控。
+    /// 根 Grid 的第二行本就是给这类整宽提示预留的空行，折叠时行高归零、内容区自动回位。
+    /// </remarks>
+    private void CreateIndexingInfoBar()
+    {
+        if (Content is not Grid root)
+        {
+            return;
+        }
+
+        _indexingInfoBar = new InfoBar
+        {
+            Margin = new Thickness(48, 0, 48, 8),
+            IsClosable = false,
+            IsOpen = false,
+            Severity = InfoBarSeverity.Informational,
+            Title = "正在索引图库"
+        };
+
+        Grid.SetRow(_indexingInfoBar, 1);
+        root.Children.Add(_indexingInfoBar);
+    }
+
+    /// <summary>更新索引进度提示条：索引期间展开一行文字，结束后收起。</summary>
+    /// <param name="isIndexing">是否正在索引。</param>
+    /// <param name="message">进度文案（当前扫描路径 / 已处理文件数）。</param>
+    /// <remarks>
+    /// 由主窗口按设置视图模型的状态调用，页面自身不订阅索引事件：
+    /// 索引的发起方可能是左栏「添加文件夹」也可能是设置页，页面只承担呈现。
+    /// </remarks>
+    internal void ShowIndexingStatus(bool isIndexing, string? message)
+    {
+        if (_indexingInfoBar is null)
+        {
+            return;
+        }
+
+        if (isIndexing && !string.IsNullOrWhiteSpace(message))
+        {
+            _indexingInfoBar.Message = message;
+        }
+
+        _indexingInfoBar.IsOpen = isIndexing;
+    }
 
     /// <summary>是否存在选中项。</summary>
     public bool HasSelection
@@ -183,6 +240,10 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
         {
             ApplyPendingJustifiedItems();
         }
+
+        // 可见性是「视图模式 + 是否在整体查询」的组合值，模式变化同样要通知。
+        OnPropertyChanged(nameof(JustifiedViewVisibility));
+        OnPropertyChanged(nameof(LoadingVisibility));
     }
 
     /// <summary>应用缩略图尺寸变化，刷新方形格子边长与等高虚拟化布局行高。</summary>
@@ -193,9 +254,54 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
         UpdateWrapGridCellSize(GridViewControl.ActualWidth);
 
         // 行高变化经依赖属性回调触发虚拟化布局重建行表。
-        if (JustifiedLayoutCore is { } layout)
+        UpdateJustifiedRowHeight();
+    }
+
+    /// <summary>行高自适应的上限倍率：视口再宽也不继续放大，避免一行只剩一两张。</summary>
+    private const double JustifiedRowHeightMaxScale = 1.8;
+
+    /// <summary>行高的视口宽度除数：视口宽 ÷ 该值即目标行高，档位值作为下限。</summary>
+    /// <remarks>
+    /// 取 5 时（中档 256、视口宽 = 窗口宽 - 96）：1920 宽窗口约 365（放大 43%），
+    /// 2560 宽窗口算得 493、触到 1.8 倍上限取 461（放大 80%）；每行张数从 5 张降到 3~4 张。
+    /// </remarks>
+    private const double JustifiedRowHeightWidthDivisor = 5;
+
+    /// <summary>应用行高的最小变化量：低于此值不写依赖属性，避免拖动窗口时反复重建 O(n) 行表。</summary>
+    private const double JustifiedRowHeightMinDelta = 4;
+
+    /// <summary>按视口宽度刷新等高视图的目标行高：窗口越大行高越大，缩略图档位作为下限。</summary>
+    /// <remarks>
+    /// 原实现把行高固定为缩略图档位（小 / 中 / 大），最大化后只是每行塞进更多张、单张绝对尺寸
+    /// 一点没变，观感上反而更小。改为「档位作下限、按视口宽度放大、上限 1.8 倍」：
+    /// 窄窗口保持原档位不变，宽窗口下每行张数基本稳定而图片变大。
+    /// 行高写入会经依赖属性回调触发行表重建，故设最小变化量过滤窗口拖拽时的细碎抖动。
+    /// </remarks>
+    private void UpdateJustifiedRowHeight()
+    {
+        if (JustifiedLayoutCore is not { } layout)
         {
-            layout.RowHeight = ViewModel.ThumbnailSize;
+            return;
+        }
+
+        var baseSize = (double)ViewModel.ThumbnailSize;
+        var viewportWidth = JustifiedView.ViewportWidth;
+
+        if (viewportWidth <= 0)
+        {
+            // 视口尚未布局：先按档位落地，随后的 SizeChanged 会再校正一次。
+            layout.RowHeight = baseSize;
+            return;
+        }
+
+        var target = Math.Clamp(
+            viewportWidth / JustifiedRowHeightWidthDivisor,
+            baseSize,
+            baseSize * JustifiedRowHeightMaxScale);
+
+        if (Math.Abs(layout.RowHeight - target) >= JustifiedRowHeightMinDelta)
+        {
+            layout.RowHeight = target;
         }
     }
 
@@ -207,6 +313,20 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
 
     /// <summary>空状态副文案可见性：仅真空目录显示操作指引；失败的原因提示已在主文案与统计行。</summary>
     public bool ShowEmptySubtitle => ShowEmptyState && !ViewModel.IsLoadFailed;
+
+    /// <summary>等高视图可见性：模式匹配且当前不在整体查询中。</summary>
+    /// <remarks>
+    /// 整体查询（切换目录 / 筛选 / 搜索）期间整区隐藏：新集合的宽高比要等索引命中或异步预取才就绪，
+    /// 期间 AspectRatio 兜底为 1.0，等高布局会先按方图排成一屏、比例到达后再重排成等高行，
+    /// 观感上就是「先宫格后等高」。隐藏后直接等到布局定型再一次性呈现。
+    /// 方形视图不参与该判断——它的格子边长固定，与宽高比无关，不存在重排跳变。
+    /// </remarks>
+    public Visibility JustifiedViewVisibility =>
+        IsJustifiedView && !ViewModel.IsQuerying ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>整体查询期间居中加载指示的可见性：仅在等高模式下出现，方形模式由格子骨架自身反馈。</summary>
+    public Visibility LoadingVisibility =>
+        IsJustifiedView && ViewModel.IsQuerying ? Visibility.Visible : Visibility.Collapsed;
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -220,6 +340,10 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
             OnPropertyChanged(nameof(ShowEmptyState));
             OnPropertyChanged(nameof(EmptyStateTitle));
             OnPropertyChanged(nameof(ShowEmptySubtitle));
+
+            // 查询状态决定等高视图与加载指示的显隐（组合值，不能靠单个属性通知）。
+            OnPropertyChanged(nameof(JustifiedViewVisibility));
+            OnPropertyChanged(nameof(LoadingVisibility));
 
             // 新集合的条目需要当前选择模式的复选框可见性（等高模板由条目属性驱动）。
             SyncJustifiedCheckVisibility();

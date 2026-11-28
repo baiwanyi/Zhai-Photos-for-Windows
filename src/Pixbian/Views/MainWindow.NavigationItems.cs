@@ -1,14 +1,18 @@
 /**
  * 主窗口代码后置——导航项列表与扫描源操作（partial）。
  * 职责：左栏「图库 / 分类 / 收藏夹」动态子项的重建与选中恢复、扫描源右键菜单
- *      （创建 / 重命名 / 放映 / 资源管理器 / 移除 / 删除）、Ctrl+I 添加媒体文件夹，
- *      以及扫描源目录可用性刷新（窗口激活时复查，失效项灰显禁用并换错误徽章）。
+ *      （创建 / 重命名 / 放映 / 资源管理器 / 移除 / 删除）、Ctrl+I 添加媒体文件夹、
+ *      扫描源目录可用性刷新（窗口激活时复查，失效项灰显禁用并换错误徽章），
+ *      以及扫描源下子目录树的后台枚举与补挂（折叠状态下先行填充，展开即见下级目录）。
  * 复用约定：目录存在性判定统一经 ApplyFolderAvailability 应用到子项，重建与刷新两条路径共用；
- *          探测在线程池执行，结果回 UI 线程写入。
+ *          目录探测与子目录枚举均在线程池执行，结果回 UI 线程写入。
  * 复用约定：增删改一律委托 SettingsViewModel 的 Command（内部完成磁盘操作与索引同步）；
- *          子项标记按前缀 + 主键构造，选中态按 Tag 恢复，不依赖菜单项排列顺序。
+ *          子项标记按前缀构造（扫描源用主键、子目录用完整路径），选中态按 Tag 恢复，
+ *          不依赖菜单项排列顺序。
  * 关键约束：NavigationView 把层级子项扁平进同一列表且只在 IsExpanded 值变化时重算——
  *          重建前必须先收起、重建后恢复展开状态，否则新子项不会进入列表；
+ *          子目录树异步挂载，构建代次不匹配即整体丢弃，避免旧结果覆盖新一轮重建；
+ *          已展开项补挂子项须收起 → 填充 → 展开，且改写必须离开当前调用栈（否则控件 fail-fast）；
  *          explorer 路径先去除结尾分隔符再引号包裹，argv 形式杜绝命令注入。
  */
 
@@ -33,6 +37,12 @@ public sealed partial class MainWindow
 {
     /// <summary>图库分组子项 Tag 前缀，后跟扫描源主键。</summary>
     private const string MediaFolderTagPrefix = "media-folder:";
+
+    /// <summary>扫描源下子目录项 Tag 前缀，后跟子目录完整路径（路径含冒号，故只按前缀截取）。</summary>
+    private const string MediaSubFolderTagPrefix = "media-subfolder:";
+
+    /// <summary>左栏子目录树的节点上限：超出后不再向更深层展开，避免超大目录树拖慢左栏装配。</summary>
+    private const int MaxSubFolderNodeCount = 2000;
 
     /// <summary>分类分组子项 Tag 前缀，后跟分类主键。</summary>
     private const string CategoryTagPrefix = "category:";
@@ -63,6 +73,9 @@ public sealed partial class MainWindow
 
     /// <summary>在文件资源管理器中打开的菜单项名，扫描期间唯一保持可用的项（只读浏览）。</summary>
     private const string OpenInExplorerItemName = "MenuOpenInExplorer";
+
+    /// <summary>图库子目录树的构建代次：每次重建扫描源项自增，晚到的旧结果据此整体丢弃。</summary>
+    private int _subFolderBuildGeneration;
 
     /// <summary>创建文件夹子项的右键菜单：创建 / 重命名 / 放映 / 打开 + 移除 / 删除。</summary>
     /// <param name="folder">菜单操作的目标扫描源。</param>
@@ -386,6 +399,10 @@ public sealed partial class MainWindow
     {
         var selectedTag = (NavigationViewControl.SelectedItem as NavigationViewItem)?.Tag as string;
 
+        // 代次自增：本次重建派生出的子目录枚举若晚于下一轮重建返回，其结果必须整体丢弃，
+        // 否则会把已移除扫描源的旧目录树挂到新一轮的项上。
+        var generation = ++_subFolderBuildGeneration;
+
         // 先收起再重建：NavigationView 把层级子项扁平进同一个列表，且只在 IsExpanded
         // 变化时重算，状态不变（哪怕子项是后加的）就不会把新子项插进列表。
         _isSyncingGalleryExpansion = true;
@@ -393,7 +410,9 @@ public sealed partial class MainWindow
 
         GalleryNavItem.MenuItems.Clear();
 
-        foreach (var folder in _settings.Folders)
+        var folders = _settings.Folders.ToList();
+
+        foreach (var folder in folders)
         {
             var item = new NavigationViewItem
             {
@@ -417,6 +436,227 @@ public sealed partial class MainWindow
         }
 
         RestoreSelection(selectedTag);
+
+        if (folders.Count > 0)
+        {
+            _ = PopulateSubFolderItemsAsync(generation, folders, selectedTag);
+        }
+    }
+
+    /// <summary>后台枚举各扫描源的子目录树，回到 UI 线程后挂到对应文件夹项下。</summary>
+    /// <param name="generation">发起本次构建时的重建代次。</param>
+    /// <param name="folders">本轮重建使用的扫描源快照。</param>
+    /// <param name="selectedTagAtRebuild">重建前的选中标记，用于补挂后恢复高亮。</param>
+    /// <remarks>
+    /// 枚举一律离开 UI 线程：网络盘或休眠机械盘上逐级读目录可能阻塞数百毫秒。
+    /// 每个扫描源一棵树、一次性挂载；目录较多时控件只创建对象、不实例化容器（未展开不渲染）。
+    /// </remarks>
+    private async Task PopulateSubFolderItemsAsync(
+        int generation,
+        List<LibraryFolderRow> folders,
+        string? selectedTagAtRebuild)
+    {
+        List<List<SubFolderNode>> trees;
+
+        try
+        {
+            trees = await Task.Run(() => folders
+                .Select(folder => EnumerateSubFolderTree(folder.Path, MaxSubFolderNodeCount))
+                .ToList());
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Shell", "枚举图库子目录失败。", ex);
+            return;
+        }
+
+        if (generation != _subFolderBuildGeneration)
+        {
+            return;
+        }
+
+        for (var i = 0; i < folders.Count; i++)
+        {
+            if (trees[i].Count == 0)
+            {
+                continue;
+            }
+
+            if (FindNavItem(GalleryNavItem.MenuItems, $"{MediaFolderTagPrefix}{folders[i].Folder.Id}") is { } item)
+            {
+                AttachSubFolderItems(item, trees[i], generation);
+            }
+        }
+
+        RestoreSelectionAfterSubFolderBuild(selectedTagAtRebuild);
+    }
+
+    /// <summary>把子目录树挂到文件夹项下；该项已展开时须收起 → 填充 → 展开以触发表层重算。</summary>
+    /// <param name="parent">扫描源对应的导航项。</param>
+    /// <param name="children">一级子目录节点。</param>
+    /// <param name="generation">发起构建时的重建代次。</param>
+    private void AttachSubFolderItems(NavigationViewItem parent, List<SubFolderNode> children, int generation)
+    {
+        if (!parent.IsExpanded)
+        {
+            FillSubFolderItems(parent, children);
+            return;
+        }
+
+        // 用户已先一步展开该项：控件只在 IsExpanded 变化时重算扁平列表，直接追加不会显示。
+        // 改写必须离开当前调用栈——在控件的展开回调同步改 IsExpanded 会重入并使进程 fail-fast。
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (generation != _subFolderBuildGeneration || !GalleryNavItem.MenuItems.Contains(parent))
+            {
+                return;
+            }
+
+            parent.IsExpanded = false;
+            FillSubFolderItems(parent, children);
+            parent.IsExpanded = true;
+        });
+    }
+
+    /// <summary>按节点树创建并填充子项（递归建出下级，折叠节点不产生容器开销）。</summary>
+    /// <param name="parent">被填充的导航项。</param>
+    /// <param name="children">一级子目录节点。</param>
+    private static void FillSubFolderItems(NavigationViewItem parent, List<SubFolderNode> children)
+    {
+        parent.MenuItems.Clear();
+
+        foreach (var child in children)
+        {
+            parent.MenuItems.Add(CreateSubFolderItem(child));
+        }
+    }
+
+    /// <summary>递归创建子目录导航项：Tag 携带完整路径，提示中保留完整路径便于区分同名目录。</summary>
+    /// <param name="node">子目录节点。</param>
+    /// <returns>已挂好下级子项的导航项。</returns>
+    private static NavigationViewItem CreateSubFolderItem(SubFolderNode node)
+    {
+        var item = new NavigationViewItem
+        {
+            Content = node.Name,
+            Icon = new FontIcon { Glyph = FolderGlyph },
+            Tag = $"{MediaSubFolderTagPrefix}{node.Path}"
+        };
+
+        ToolTipService.SetToolTip(item, node.Path);
+
+        foreach (var child in node.Children)
+        {
+            item.MenuItems.Add(CreateSubFolderItem(child));
+        }
+
+        return item;
+    }
+
+    /// <summary>枚举指定根目录下的子目录树（不含根自身），按名称升序。</summary>
+    /// <param name="rootPath">扫描源根目录。</param>
+    /// <param name="nodeBudget">单个扫描源的节点上限，用尽即停止深入。</param>
+    /// <returns>一级子目录节点列表；不可访问或已不存在的根返回空列表。</returns>
+    /// <remarks>
+    /// 属性过滤与索引枚举同一口径：隐藏 / 系统 / 临时目录与重解析点一律跳过，
+    /// 后者既防目录环，也防经联接点读到库外内容。遍历用显式栈而非递归，避免深层目录树打满栈。
+    /// </remarks>
+    private static List<SubFolderNode> EnumerateSubFolderTree(string rootPath, int nodeBudget)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = false,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.Hidden
+                | FileAttributes.System
+                | FileAttributes.Temporary
+                | FileAttributes.ReparsePoint
+        };
+
+        var roots = new List<SubFolderNode>();
+        var pending = new Stack<(string Path, List<SubFolderNode> Siblings)>();
+        pending.Push((rootPath, roots));
+        var remaining = nodeBudget;
+
+        while (pending.Count > 0 && remaining > 0)
+        {
+            var (path, siblings) = pending.Pop();
+            var discovered = new List<SubFolderNode>();
+
+            try
+            {
+                foreach (var directory in Directory.EnumerateDirectories(path, "*", options))
+                {
+                    if (remaining == 0)
+                    {
+                        break;
+                    }
+
+                    var node = new SubFolderNode(directory, Path.GetFileName(directory));
+                    discovered.Add(node);
+                    remaining--;
+                    pending.Push((directory, node.Children));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // 不可访问 / 路径非法的子树直接跳过：左栏只承担导航，缺一支不影响其余目录。
+                // 已发现的兄弟节点仍保留，与索引枚举「跳过不可访问目录」的口径一致。
+            }
+
+            discovered.Sort(static (left, right) =>
+                string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase));
+            siblings.AddRange(discovered);
+        }
+
+        return roots;
+    }
+
+    /// <summary>子目录项补挂完成后恢复选中：重建期间被清掉的子目录项此时就位，仍不存在即视为已消失。</summary>
+    /// <param name="selectedTagAtRebuild">重建前的选中标记。</param>
+    private void RestoreSelectionAfterSubFolderBuild(string? selectedTagAtRebuild)
+    {
+        if (NavigationViewControl.SelectedItem is NavigationViewItem { Tag: string currentTag })
+        {
+            if (FindNavItem(NavigationViewControl.MenuItems, currentTag) is { } item)
+            {
+                if (!ReferenceEquals(item, NavigationViewControl.SelectedItem))
+                {
+                    NavigationViewControl.SelectedItem = item;
+                }
+
+                return;
+            }
+
+            // 子目录项在挂载后仍不存在，说明目录已被删除或移出扫描范围：回落图库根。
+            if (currentTag.StartsWith(MediaSubFolderTagPrefix, StringComparison.Ordinal))
+            {
+                NavigationViewControl.SelectedItem = GalleryNavItem;
+            }
+
+            return;
+        }
+
+        // 选中态在重建中被控件清空：只有确实仍在浏览该子目录时才补回高亮，
+        // 否则会把已切到设置页（选中态本就为空）的用户拉回图库。
+        if (selectedTagAtRebuild is null
+            || !selectedTagAtRebuild.StartsWith(MediaSubFolderTagPrefix, StringComparison.Ordinal)
+            || _currentTarget is not NavigationTarget.AllPhotos
+            || !string.Equals(
+                _activeMediaFolderPath,
+                selectedTagAtRebuild[MediaSubFolderTagPrefix.Length..],
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (FindNavItem(NavigationViewControl.MenuItems, selectedTagAtRebuild) is { } restored)
+        {
+            NavigationViewControl.SelectedItem = restored;
+            return;
+        }
+
+        NavigationViewControl.SelectedItem = GalleryNavItem;
     }
 
     /// <summary>把子项的图标、禁用态与提示同步为扫描源目录的实际可用性。</summary>
@@ -589,5 +829,25 @@ public sealed partial class MainWindow
         }
 
         return null;
+    }
+
+    /// <summary>左栏子目录树节点：目录完整路径、显示名与已枚举的下级目录。</summary>
+    /// <remarks>仅作为后台枚举与 UI 建项之间的中间结构，不参与导航状态外泄。</remarks>
+    private sealed class SubFolderNode
+    {
+        public SubFolderNode(string path, string name)
+        {
+            Path = path;
+            Name = name;
+        }
+
+        /// <summary>目录完整路径；子目录导航项的 Tag 由它构造，过滤查询也以它为条件。</summary>
+        public string Path { get; }
+
+        /// <summary>目录显示名（不含上级路径）。</summary>
+        public string Name { get; }
+
+        /// <summary>下级目录，按名称升序排列；为空表示该目录没有可见子目录。</summary>
+        public List<SubFolderNode> Children { get; } = [];
     }
 }

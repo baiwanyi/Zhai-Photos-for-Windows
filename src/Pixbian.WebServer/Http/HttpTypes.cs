@@ -223,6 +223,8 @@ public static class MimeTypes
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "json" => "application/json; charset=utf-8",
+        // 浏览器只接受这个类型作为 Web App Manifest：回落到 octet-stream 会让 manifest 被整份忽略。
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "html" or "htm" => "text/html; charset=utf-8",
         "svg" => "image/svg+xml",
         _ => "application/octet-stream"

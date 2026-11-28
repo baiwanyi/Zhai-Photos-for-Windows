@@ -98,11 +98,6 @@ public sealed partial class SettingsPage
         await ViewModel.RemoveMusicFolderCommand.ExecuteAsync(row);
     }
 
-    private async void OnStartIndexingClick(object sender, RoutedEventArgs e)
-    {
-        await ViewModel.StartIndexingCommand.ExecuteAsync(null);
-    }
-
     private async void OnRemoveFolderClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: LibraryFolderRow row })

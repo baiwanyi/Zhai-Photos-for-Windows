@@ -207,6 +207,14 @@ public sealed record AppSettings
     public string? WebPasswordHash { get; init; }
 
     /// <summary>
+    /// Web 访问密码的明文（6 位数字，由程序随机生成，仅供界面回显）。
+    /// 关键约束：与 WebPasswordHash 成对维护——哈希用于登录校验、明文只用于展示，
+    ///           两者由 SettingsViewModel 同时写入或清除，禁止只改其一；
+    ///           落盘时与哈希同样经 IHashProtector（DPAPI）保护，见 SettingsService。
+    /// </summary>
+    public string? WebPasswordPlain { get; init; }
+
+    /// <summary>
     /// 音乐库目录列表；短片页在视频无音轨时从这里随机抽曲作为背景音乐。
     /// 关键约束：音乐库与图库扫描源相互独立——曲目落在独立的 music_tracks 表，
     ///           不进 media_items、不参与图库索引与元数据回填，

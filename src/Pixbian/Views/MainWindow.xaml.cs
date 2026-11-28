@@ -1,8 +1,9 @@
 /**
  * 主窗口代码后置（主文件）：自定义标题栏 + 三栏布局外壳。
  * 职责：持有页面实例与视图模型、建立各子系统的事件订阅与窗口级装配、启动时初始化外壳与图库、
- *      暴露绑定属性；分支职责见各 partial——导航交互与跳转（.Navigation.cs）、导航项列表与
- *      扫描源操作（.NavigationItems.cs）、查看器与播放态（.Viewer.cs）、窗口外壳与主题（.Window.cs）。
+ *      暴露绑定属性；分支职责见各 partial——导航交互与跳转（.Navigation.cs）、
+ *      导航项列表与扫描源操作（.NavigationItems.cs）、查看器与播放态（.Viewer.cs）、
+ *      窗口外壳与主题（.Window.cs）。
  * 复用约定：页面实例与视图模型均由依赖注入提供；主题映射统一在 App.MapTheme 中完成，
  *          领域层的 AppTheme 与 WinUI 的 ElementTheme 只在此处转换。
  * 关键约束：主题必须设置在窗口内容根元素上，设在 Window 本身对 WinUI 3 无效；
@@ -106,13 +107,9 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         RootGrid.SizeChanged += OnRootGridSizeChanged;
         Activated += OnWindowActivated;
 
-        // unpackaged 应用标题栏/任务栏不会自动继承 exe 图标，
-        // 通过 AppWindow.SetIcon 加载随构建输出的多尺寸 ico（仅支持 .ico 文件）。
-        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-        if (File.Exists(iconPath))
-        {
-            AppWindow.SetIcon(iconPath);
-        }
+        // 窗口图标不在此处设置：构造函数阶段 HWND 与 AppWindow 尚未完全绑定，
+        // 此时设置会被后续初始化覆盖，表现为任务栏图标一直空白。改在首次激活后设置
+        // （见 MainWindow.Window.cs 的 ApplyWindowIcon）。
 
         // 窗口背景图同样按磁盘路径加载，与 app.ico 同一方式：
         if (Content is FrameworkElement root)
@@ -137,6 +134,10 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         // 与外壳的视图设置（ShellViewModel）是两条保存链路，广播事件必须都接住，
         // 否则设置页的改动只落盘不应用，重启才生效。
         _settings.SettingsChanged += OnSettingsChanged;
+
+        // 索引进度在窗口层呈现三处：左栏「图库」文案、图库页顶部提示条、任务栏进度。
+        // 订阅的是同一实例的属性通知，状态与文案都取自设置视图模型，见 MainWindow.Indexing.cs。
+        _settings.PropertyChanged += OnIndexingPropertyChanged;
 
         // 快捷键经根网格代码后置处理：在根容器注册 KeyboardAccelerator 会让全窗口
         // 所有 ToolTip 追加速度提示（官方行为且无法关闭），故只能走 KeyDown 分支。
@@ -260,7 +261,9 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         {
             try
             {
-                await App.Services.GetRequiredService<WebAccessServer>().StartAsync();
+                // 交给 SettingsViewModel 启动：它持有唯一的服务器实例，否则关闭共享时拿不到它、
+                // 监听不会停止，端口会一直被占用。
+                await App.Services.GetRequiredService<SettingsViewModel>().RestoreWebSharingAsync();
             }
             catch (Exception ex)
             {

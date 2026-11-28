@@ -465,21 +465,9 @@ public partial class App : Application
         services.AddSingleton<IMediaMetadataProbe, MediaMetadataProbe>();
         services.AddSingleton<MediaMetadataBackfillService>();
 
-        // Web 服务器为单例，但工厂延迟到首次解析时执行——
-        // 此时 ShellViewModel.InitializeAsync 已从磁盘加载设置，Current 即为真实值。
-        services.AddSingleton(sp =>
-        {
-            var webSettings = sp.GetRequiredService<ISettingsService>().Current;
-
-            return new WebAccessServer(
-                sp.GetRequiredService<IMediaItemRepository>(),
-                sp.GetRequiredService<ILibraryFolderRepository>(),
-                webSettings.WebPasswordHash,
-                webSettings.WebSharingPort,
-                new FileLogger(nameof(WebAccessServer)),
-                webSettings.WebSharingBindAddress);
-        });
-
+        // Web 服务器不再注册为 DI 单例：端口/密码/网卡变更后必须「停旧实例 + 建新实例」，
+        // 而单例被 Dispose 之后再解析只会拿回同一个已释放对象（StartAsync 抛 ObjectDisposedException），
+        // 表现为「开启状态下改密码不生效」。改由 SettingsViewModel 唯一持有，工厂每次新建。
         services.AddSingleton<ShellViewModel>();
         services.AddSingleton<IRecycleBinService, RecycleBinService>();
         services.AddSingleton<GalleryViewModel>();
@@ -490,7 +478,19 @@ public partial class App : Application
             sp.GetRequiredService<MediaMetadataBackfillService>(),
             sp.GetRequiredService<ISettingsService>(),
             sp.GetRequiredService<IMusicLibraryService>(),
-            () => sp.GetRequiredService<WebAccessServer>()));
+            () =>
+            {
+                // 延迟读设置：此时 ShellViewModel 已从磁盘加载完毕，Current 才是真实值。
+                var webSettings = sp.GetRequiredService<ISettingsService>().Current;
+
+                return new WebAccessServer(
+                    sp.GetRequiredService<IMediaItemRepository>(),
+                    sp.GetRequiredService<ILibraryFolderRepository>(),
+                    webSettings.WebPasswordHash,
+                    Math.Clamp(webSettings.WebSharingPort, 1024, 65535),
+                    new FileLogger(nameof(WebAccessServer)),
+                    webSettings.WebSharingBindAddress);
+            }));
         services.AddSingleton<ImageViewerViewModel>();
         services.AddSingleton<SlideShowViewModel>();
         services.AddSingleton<VideoPlayerViewModel>();

@@ -760,7 +760,7 @@
             IsTabStop="True"
             Tapped="OnItemTapped"
             Padding="48,0,48,16"
-            Visibility="{x:Bind IsJustifiedView, Mode=OneWay}"
+            Visibility="{x:Bind JustifiedViewVisibility, Mode=OneWay}"
             ViewChanged="OnScrollViewChanged">
             <ItemsRepeater
                 x:Name="JustifiedRepeater"
@@ -779,6 +779,17 @@
                 </ItemsRepeater.Layout>
             </ItemsRepeater>
         </ScrollViewer>
+
+        <!-- 整体查询期间的居中指示：此时等高视图整区隐藏，避免「比例未就绪先排成方图、随后重排成等高行」；
+             方形模式不走这里——格子边长固定，与宽高比无关，不存在重排跳变。 -->
+        <ProgressRing
+            Grid.Row="2"
+            Width="32"
+            Height="32"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            IsActive="{x:Bind ViewModel.IsQuerying, Mode=OneWay}"
+            Visibility="{x:Bind LoadingVisibility, Mode=OneWay}"/>
 
         <!-- 方形网格视图：GridView 自滚（ItemsWrapGrid 原生虚拟化），外层不包 ScrollViewer。
              GridView 默认是「横向滚动列表」（项垂直流动成列），必须显式翻转：

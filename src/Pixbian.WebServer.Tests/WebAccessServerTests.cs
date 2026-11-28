@@ -46,7 +46,183 @@ public sealed class WebAccessServerTests
         var (status, body) = await RawRequestAsync(server.Port, "GET / HTTP/1.1");
 
         Assert.Equal(200, status);
-        Assert.Contains("Pixbian", body, StringComparison.Ordinal);
+
+        // 不绑定品牌文案（标题会随产品更名变化），只断言拿到的是页面骨架。
+        Assert.Contains("<!DOCTYPE html>", body, StringComparison.Ordinal);
+        Assert.Contains("id=\"grid\"", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_静态资源_返回嵌入产物且类型正确()
+    {
+        // 样式、脚本与图标均由 Web\dist 构建后嵌入程序集：任一项缺失意味着产物未生成，
+        // 页面会在浏览器里丢掉样式与图标，故逐项断言状态码、正文与 Content-Type。
+        await using var server = CreateServer(null, 18833);
+        await server.StartAsync();
+
+        var (cssStatus, cssBody, cssHeaders) = await RawRequestBytesWithHeadersAsync(
+            server.Port,
+            Encoding.UTF8.GetBytes("GET /app.css HTTP/1.1\r\n\r\n"));
+
+        Assert.Equal(200, cssStatus);
+        Assert.NotEmpty(cssBody);
+        Assert.Contains(
+            cssHeaders,
+            h => h.StartsWith("Content-Type: text/css", StringComparison.OrdinalIgnoreCase));
+
+        var (iconStatus, iconBody, iconHeaders) = await RawRequestBytesWithHeadersAsync(
+            server.Port,
+            Encoding.UTF8.GetBytes("GET /icons.svg HTTP/1.1\r\n\r\n"));
+
+        Assert.Equal(200, iconStatus);
+        Assert.NotEmpty(iconBody);
+        Assert.Contains(
+            iconHeaders,
+            h => h.StartsWith("Content-Type: image/svg+xml", StringComparison.OrdinalIgnoreCase));
+
+        // 顶栏品牌图标与 sprite 是两个独立产物，各自都要能取到。
+        var (brandStatus, brandBody, brandHeaders) = await RawRequestBytesWithHeadersAsync(
+            server.Port,
+            Encoding.UTF8.GetBytes("GET /icon.svg HTTP/1.1\r\n\r\n"));
+
+        Assert.Equal(200, brandStatus);
+        Assert.NotEmpty(brandBody);
+        Assert.Contains(
+            brandHeaders,
+            h => h.StartsWith("Content-Type: image/svg+xml", StringComparison.OrdinalIgnoreCase));
+
+        // manifest 的类型不能回落到 octet-stream：类型不对时浏览器整份忽略，独立窗口不生效。
+        var (manifestStatus, manifestBody, manifestHeaders) = await RawRequestBytesWithHeadersAsync(
+            server.Port,
+            Encoding.UTF8.GetBytes("GET /manifest.webmanifest HTTP/1.1\r\n\r\n"));
+
+        Assert.Equal(200, manifestStatus);
+        Assert.NotEmpty(manifestBody);
+        Assert.Contains(
+            manifestHeaders,
+            h => h.StartsWith("Content-Type: application/manifest+json", StringComparison.OrdinalIgnoreCase));
+
+        // 未登记的文件名不得被当作静态资源读取：静态资源只按资源表查，不拼接请求路径。
+        var (unknownStatus, _) = await RawRequestAsync(server.Port, "GET /app.css.bak HTTP/1.1");
+
+        Assert.Equal(404, unknownStatus);
+    }
+
+    [Fact]
+    public async Task StartAsync_随机排序_按rank游标翻页且不重复()
+    {
+        // 随机序只能靠 random_rank 游标推进：rank 不连续，用 offset 会与游标语义打架。
+        // 服务端必须回传 nextCursor（末条 rank + 1），第二页据此继续且不得与首页重叠。
+        static MediaItem Media(long id, string name, long rank) => new()
+        {
+            Id = id,
+            Path = "/lib/" + name,
+            FileName = name,
+            Directory = "/lib",
+            Kind = MediaKind.Image,
+            FileSize = 1,
+            IsFavorite = true,
+            RandomRank = rank
+        };
+
+        MediaItem[] items = [Media(1, "a.jpg", 300), Media(2, "b.jpg", 100), Media(3, "c.jpg", 200)];
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository(items),
+            new StubFolderRepository("/lib"),
+            storedPasswordHash: null,
+            port: 18835);
+
+        await server.StartAsync();
+
+        var (firstStatus, firstBody) = await RawRequestAsync(
+            server.Port,
+            "GET /api/items?sort=random&limit=2&kind=image HTTP/1.1");
+
+        Assert.Equal(200, firstStatus);
+
+        // 首页按 rank 升序取 b(100)、c(200)，游标推进到 201。
+        Assert.Contains("b.jpg", firstBody, StringComparison.Ordinal);
+        Assert.Contains("\"nextCursor\":201", firstBody, StringComparison.Ordinal);
+
+        var (secondStatus, secondBody) = await RawRequestAsync(
+            server.Port,
+            "GET /api/items?sort=random&limit=2&kind=image&cursor=201 HTTP/1.1");
+
+        Assert.Equal(200, secondStatus);
+        Assert.Contains("a.jpg", secondBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("b.jpg", secondBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("c.jpg", secondBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_收藏夹共享_未收藏条目既不可见也不可直取()
+    {
+        // 服务定位为「只共享收藏夹」：列表不带客户端可控的收藏开关，
+        // 且知道主键也不能越过收藏范围取到详情、缩略图与媒体流。
+        var directory = Directory.CreateTempSubdirectory("pixbian-favorite-");
+
+        try
+        {
+            var favoritePath = Path.Combine(directory.FullName, "favorite.png");
+            var otherPath = Path.Combine(directory.FullName, "other.png");
+
+            using (var image = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(10, 10))
+            {
+                image.SaveAsPng(favoritePath);
+                image.SaveAsPng(otherPath);
+            }
+
+            MediaItem[] items =
+            [
+                new MediaItem
+                {
+                    Id = 1,
+                    Path = favoritePath,
+                    FileName = "favorite.png",
+                    Directory = directory.FullName,
+                    Kind = MediaKind.Image,
+                    FileSize = new FileInfo(favoritePath).Length,
+                    IsFavorite = true
+                },
+                new MediaItem
+                {
+                    Id = 2,
+                    Path = otherPath,
+                    FileName = "other.png",
+                    Directory = directory.FullName,
+                    Kind = MediaKind.Image,
+                    FileSize = new FileInfo(otherPath).Length,
+                    IsFavorite = false
+                }
+            ];
+
+            await using var server = new WebAccessServer(
+                new StubMediaRepository(items),
+                new StubFolderRepository(directory.FullName),
+                storedPasswordHash: null,
+                port: 18834);
+
+            await server.StartAsync();
+
+            var (listStatus, listBody) = await RawRequestAsync(server.Port, "GET /api/items?limit=10 HTTP/1.1");
+
+            Assert.Equal(200, listStatus);
+            Assert.Contains("favorite.png", listBody, StringComparison.Ordinal);
+            Assert.DoesNotContain("other.png", listBody, StringComparison.Ordinal);
+
+            var (detailStatus, _) = await RawRequestAsync(server.Port, "GET /api/items/2 HTTP/1.1");
+            var (thumbStatus, _) = await RawRequestAsync(server.Port, "GET /thumb/2 HTTP/1.1");
+            var (mediaStatus, _) = await RawRequestAsync(server.Port, "GET /media/2 HTTP/1.1");
+
+            Assert.Equal(404, detailStatus);
+            Assert.Equal(404, thumbStatus);
+            Assert.Equal(404, mediaStatus);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -86,6 +262,30 @@ public sealed class WebAccessServerTests
         var (status, _) = await RawRequestAsync(server.Port, "GET /api/items HTTP/1.1");
 
         Assert.Equal(401, status);
+    }
+
+    [Fact]
+    public async Task StartAsync_设密码后未登录_首页可访问但接口仍401()
+    {
+        // 静态资源必须先于鉴权分发：页面骨架不含用户数据，而登录遮罩得先能渲染出来，
+        // 否则新设备访问 / 只会拿到一段 401 JSON，永远看不到密码框。
+        await using var server = CreateServer(AuthService.HashPassword("secret"), 18836);
+
+        await server.StartAsync();
+
+        var (homeStatus, homeBody) = await RawRequestAsync(server.Port, "GET / HTTP/1.1");
+
+        Assert.Equal(200, homeStatus);
+        Assert.Contains("id=\"grid\"", homeBody, StringComparison.Ordinal);
+
+        var (scriptStatus, _) = await RawRequestAsync(server.Port, "GET /app.js HTTP/1.1");
+
+        Assert.Equal(200, scriptStatus);
+
+        // 数据接口仍必须拦在登录之后：静态资源公开不等于数据公开。
+        var (apiStatus, _) = await RawRequestAsync(server.Port, "GET /api/items HTTP/1.1");
+
+        Assert.Equal(401, apiStatus);
     }
 
     [Fact]
@@ -393,6 +593,7 @@ public sealed class WebAccessServerTests
     }
 
     /// <summary>创建含单个媒体条目、且该条目位于已启用扫描源内的服务器实例。</summary>
+    /// <remarks>服务只对外暴露收藏夹，故这条测试条目必须是收藏项，否则各媒体用例会统一 404。</remarks>
     private static WebAccessServer CreateServerWithMedia(
         string mediaPath,
         string libraryRoot,
@@ -406,7 +607,8 @@ public sealed class WebAccessServerTests
             FileName = Path.GetFileName(mediaPath),
             Directory = libraryRoot,
             Kind = MediaKind.Image,
-            FileSize = new FileInfo(mediaPath).Length
+            FileSize = new FileInfo(mediaPath).Length,
+            IsFavorite = true
         };
 
         IMediaItemRepository mediaItems = new StubMediaRepository([item]);
@@ -479,9 +681,44 @@ public sealed class WebAccessServerTests
             IReadOnlyList<long> ids, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
 
+        // 按与真实仓储一致的语义过滤：收藏范围与类型筛选都要生效，
+        // 否则「列表只返回收藏条目」这类用例会被桩掩盖成假通过。
         public Task<IReadOnlyList<MediaItem>> QueryAsync(
-            MediaQuery query, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<MediaItem>>([]);
+            MediaQuery query, CancellationToken cancellationToken = default)
+        {
+            IEnumerable<MediaItem> result = _items;
+
+            if (query.Kind.HasValue)
+            {
+                result = result.Where(item => item.Kind == query.Kind.Value);
+            }
+
+            if (query.IsFavorite.HasValue)
+            {
+                result = result.Where(item => item.IsFavorite == query.IsFavorite.Value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(query.SearchText))
+            {
+                result = result.Where(item =>
+                    item.FileName.Contains(query.SearchText, StringComparison.OrdinalIgnoreCase));
+            }
+
+            // 随机序按 random_rank 升序并由游标推进（rank 不连续，不能配合 offset 使用）。
+            if (query.SortKey == MediaSortKey.Random)
+            {
+                result = result
+                    .Where(item => item.RandomRank.HasValue
+                        && (query.RandomCursor is null
+                            || item.RandomRank.Value >= query.RandomCursor.Value))
+                    .OrderBy(item => item.RandomRank!.Value);
+
+                return Task.FromResult<IReadOnlyList<MediaItem>>([.. result.Take(query.Take)]);
+            }
+
+            return Task.FromResult<IReadOnlyList<MediaItem>>(
+                [.. result.Skip(query.Skip).Take(query.Take)]);
+        }
 
         public Task SetFavoriteAsync(
             IReadOnlyList<long> ids, bool isFavorite, CancellationToken cancellationToken = default) =>

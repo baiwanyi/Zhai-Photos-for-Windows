@@ -1,13 +1,14 @@
 /**
  * 局域网 Web 访问服务器（M7）。
- * 职责：监听 TCP 端口，处理 HTTP 请求，对外提供媒体库的浏览、缩略图与流式播放。
+ * 职责：监听 TCP 端口，处理 HTTP 请求，对外提供「收藏夹」的浏览、缩略图与流式播放。
  * 复用约定：基于 TcpListener 自研 HTTP/1.1（免 urlacl、免管理员）；每连接独立任务处理；
- *          路由分三层：静态资源（/、/index.html、/app.css、/app.js）→ 免鉴权端点
+ *          路由分三层：静态资源（首页与 Web\dist 内嵌产物，如 /app.css、/app.js、/icons.svg）→ 免鉴权端点
  *          （/api/health、/api/login）→ 其余全部经 HandleRequestAsync 完成鉴权与限流后，
  *          再由 HandleApiAsync 按路径分段匹配具体端点；新增端点不得绕过该入口。
  * 关键约束：并发连接数与单连接存活时长必须设上限，且请求读取走链接令牌而非 ReceiveTimeout
  *          （异步读取不受后者约束），否则慢速连接可永久占住槽位直至服务不再响应；
  *          媒体响应一律流式输出，禁止 ReadAllBytes / 按 Range 长度分配 byte[]；
+ *          对外暴露范围就是收藏夹：列表、详情、缩略图与媒体流一律只服务 IsFavorite 条目，
  *          /media/{id} 与 /thumb/{id} 只接受数据库主键，绝不接受客户端传入的路径；
  *          文件访问前必须经 PathGuard 校验其位于已启用的库目录内（纵深防御）；
  *          对外 JSON 一律不包含绝对路径（泄露用户目录结构属隐私问题）；
@@ -210,6 +211,9 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         IsRunning = false;
         _listener?.Stop();
+
+        // 断开引用：Stop 之后端口已经释放，留着旧 listener 只会让「是否还在监听」难以判断。
+        _listener = null;
 
         if (_cts is not null)
         {
@@ -510,6 +514,21 @@ public sealed partial class WebAccessServer : IAsyncDisposable
             return HandleLogoutAsync(request);
         }
 
+        // 静态资源先于鉴权分发：页面骨架（HTML / CSS / JS / SVG）不含任何用户数据，
+        // 而登录遮罩必须先能渲染出来——否则新设备访问 / 只会拿到一段 401 JSON，
+        // 页面永远没有机会显示密码框。/api/*、/thumb/*、/media/* 仍在下面全部经过鉴权。
+        HttpResponse? asset = request.Path switch
+        {
+            "/" or "/index.html" => WebAssets.Index(),
+            _ when WebAssets.IsStaticAsset(request.Path) => WebAssets.Static(request.Path),
+            _ => null
+        };
+
+        if (asset is not null)
+        {
+            return asset;
+        }
+
         var token = ExtractToken(request);
 
         // 校验与令牌轮换合一：UA 绑定不匹配与过期同样 401；轮换命中时新令牌随响应 Set-Cookie。
@@ -521,13 +540,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
             return HttpResponse.Json(401, """{"error":"未登录或会话已过期。"}""");
         }
 
-        var response = request.Path switch
-        {
-            "/" or "/index.html" => WebAssets.Index(),
-            "/app.css" => WebAssets.Stylesheet(),
-            "/app.js" => WebAssets.Script(),
-            _ => await HandleApiAsync(request, cancellationToken).ConfigureAwait(false)
-        };
+        var response = await HandleApiAsync(request, cancellationToken).ConfigureAwait(false);
 
         if (validation.RotatedToken is not null)
         {
@@ -642,23 +655,46 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     }
 
     /// <summary>条目列表（分页 + 筛选）。</summary>
+    /// <remarks>
+    /// 服务定位为「收藏夹共享」：只返回已收藏条目，客户端无法通过参数放开该限制。
+    /// 这样页面展示范围与桌面端用户主动收藏的范围一致，未收藏内容即使被猜到主键也取不到。
+    /// </remarks>
     private async Task<HttpResponse> HandleItemsAsync(
         HttpRequest request,
         CancellationToken cancellationToken)
     {
+        // sort=random 走入库时生成、永久不变的 random_rank 序，并用游标翻页（rank 不连续，不能用 offset）；
+        // 缺省沿用修改时间倒序 + offset 分页。
+        var random = string.Equals(request.QueryValue("sort"), "random", StringComparison.Ordinal);
+        var take = Math.Clamp(ParseInt(request.QueryValue("limit")) ?? 60, 1, 200);
+
         var query = new MediaQuery
         {
             Kind = ParseKind(request.QueryValue("kind")),
+
+            // 硬编码为 true：不接受客户端传入，避免绕过收藏范围读取整个库。
+            IsFavorite = true,
             SearchText = request.QueryValue("q"),
-            Skip = ParseInt(request.QueryValue("offset")) ?? 0,
-            Take = Math.Clamp(ParseInt(request.QueryValue("limit")) ?? 60, 1, 200)
+            SortKey = random ? MediaSortKey.Random : MediaSortKey.ModifiedDate,
+            SortDirection = SortDirection.Descending,
+
+            // 随机序只能靠游标推进；同时给 Skip 会与游标语义打架，故固定为 0。
+            RandomCursor = random ? ParseLong(request.QueryValue("cursor")) : null,
+            Skip = random ? 0 : ParseInt(request.QueryValue("offset")) ?? 0,
+            Take = take
         };
 
         var items = await _mediaItems.QueryAsync(query, cancellationToken).ConfigureAwait(false);
 
+        // 随机序的下一页从「末条 rank + 1」继续；rank 未回填时为 null，客户端据此停止翻页。
+        var nextCursor = random && items.Count > 0 && items[^1].RandomRank is { } lastRank
+            ? lastRank + 1
+            : (long?)null;
+
         var payload = new
         {
-            hasMore = items.Count == query.Take,
+            hasMore = items.Count == take,
+            nextCursor,
             items = items.Select(i => new
             {
                 id = i.Id,
@@ -689,7 +725,8 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
-        if (item is null)
+        // 未收藏与不存在同语义：不向客户端透露「该主键存在但未收藏」。
+        if (item is null || !item.IsFavorite)
         {
             return HttpResponse.Json(404, """{"error":"条目不存在。"}""");
         }
@@ -724,6 +761,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
         if (item is null
+            || !item.IsFavorite
             || item.Kind != MediaKind.Image
             || !IsPathAllowed(item.Path))
         {
@@ -770,7 +808,8 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
-        if (item is null || !IsPathAllowed(item.Path))
+        // 只服务已收藏条目：媒体流与缩略图不因「知道主键」而越出收藏范围。
+        if (item is null || !item.IsFavorite || !IsPathAllowed(item.Path))
         {
             return HttpResponse.Text(404, "Not Found");
         }
@@ -923,6 +962,9 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
     private static int? ParseInt(string? value) =>
         int.TryParse(value, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+
+    private static long? ParseLong(string? value) =>
+        long.TryParse(value, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
     /// <summary>把响应写入套接字。</summary>
     private static async Task WriteResponseAsync(

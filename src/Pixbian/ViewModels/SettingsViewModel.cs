@@ -3,11 +3,13 @@
  * 职责：管理媒体库扫描源的增删启停与索引扫描进度（添加成功后自动索引新源），
  *      并在索引完成后发起后台元数据回填，以及主题、幻灯片与图片查看器行为等界面偏好。
  * 复用约定：设置变更先写入 ISettingsService 持久化，再通知外壳应用；
- *          扫描走 MediaIndexingService 后台任务，进度通过 IProgress 上报到界面；
+ *          扫描整体经 Task.Run 交给线程池（枚举器是惰性迭代，留在调用线程会把 UI 卡住），
+ *          进度通过 IProgress 回到 UI 线程更新计数与文案；
  *          元数据回填走 MediaMetadataBackfillService，与扫描的进度体系相互独立。
  * 关键约束：扫描期间禁止再次启动扫描，否则两个任务会同时写入同一批路径；
  *          移除扫描源时必须同步清理其下的索引条目，否则会留下无法访问却又可见的僵尸记录；
  *          路径来自用户选择，入库前必须经 PathGuard 规范化，保证与索引时的前缀一致；
+ *          目录总量在枚举完成前不可知，进度只上报累计值，界面按不确定进度条呈现；
  *          回填结果不影响索引成败，故不纳入扫描的状态流转与错误处理，只作静默后台推进。
  */
 
@@ -607,7 +609,6 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
 
         IsIndexing = true;
-        IndexedCount = 0;
 
         try
         {
@@ -771,14 +772,20 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task ScanFolderAsync(LibraryFolderRow row)
     {
         StatusText = $"正在扫描：{row.Folder.Path}";
+        IndexedCount = 0;
 
         var progress = new Progress<IndexingProgress>(p =>
         {
-            IndexedCount += 1;
-            StatusText = $"已处理 {p.ProcessedCount} 个文件";
+            IndexedCount = p.ProcessedCount;
+            StatusText = p.Phase == IndexingPhase.Reconciling
+                ? $"已处理 {p.ProcessedCount} 个文件，正在清理失效条目…"
+                : $"已处理 {p.ProcessedCount} 个文件";
         });
 
-        var report = await _indexingService.ScanAsync(row.Folder, progress);
+        // 扫描整体交给线程池：枚举器是惰性迭代，首批写入前的那段枚举原本在调用线程
+        // （即 UI 线程）上同步执行，目录里文件极多时会把消息循环卡住数秒乃至更久，
+        // 表现为界面无响应。进度仍经 Progress 回到 UI 线程更新，界面全程可响应。
+        var report = await Task.Run(() => _indexingService.ScanAsync(row.Folder, progress));
         row.UpdateLastScan(report.CompletedUtc);
         RefreshLastIndexText();
 
@@ -933,7 +940,6 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         IsIndexing = true;
         NotifyIndexingStateChanged();
-        IndexedCount = 0;
 
         try
         {
@@ -993,41 +999,110 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>应用局域网 Web 访问配置：保存设置并按需启停服务。</summary>
     /// <param name="isEnabled">是否启用。</param>
     /// <param name="port">监听端口。</param>
-    /// <param name="newPassword">新密码；为空白表示沿用既有哈希。</param>
     /// <param name="bindAddress">绑定的本机 IPv4 地址；空串表示全部网卡，null 表示沿用当前设置。</param>
-    public async Task ApplyWebSharingAsync(bool isEnabled, int port, string? newPassword, string? bindAddress = null)
+    /// <remarks>
+    /// 密码不由调用方传入：它由 <see cref="SetWebPasswordEnabledAsync"/> 随机生成并落盘。
+    /// 但共享开关每切换一次（开启或关闭）都会换一个新密码——旧密码随即作废，
+    /// 保证同一个 6 位码不会被带进下一次共享；密码开关本身仍保持启用状态（关闭共享不清密码）。
+    /// 已开启状态下改端口 / 网卡不换密码，否则调一次端口就要每台手机重新登录。
+    /// </remarks>
+    public async Task ApplyWebSharingAsync(bool isEnabled, int port, string? bindAddress = null)
     {
-        // 强度校验必须先于落盘：弱密码一旦写入设置，即便服务未启动也构成持久化的错误状态。
-        if (isEnabled && !string.IsNullOrWhiteSpace(newPassword))
-        {
-            var strength = AuthService.ValidatePasswordStrength(newPassword);
+        var current = _settings.Current;
+        var plain = current.WebPasswordPlain;
+        var hash = current.WebPasswordHash;
 
-            if (!strength.IsValid)
-            {
-                WebStatusText = $"密码未生效：{strength.ErrorMessage}";
-                return;
-            }
+        // 只在「开关状态确实变了」时换码：值没变的应用（初次回填、改端口、改网卡）不能换，
+        // 否则调一次端口就要每台手机重新登录。hash 非空才算「密码确实启用」，
+        // 旧版本遗留的「仅哈希无明文」也在此顺带补齐明文。
+        if (isEnabled != current.IsWebSharingEnabled && hash is not null)
+        {
+            plain = GenerateWebPassword();
+            hash = AuthService.HashPassword(plain);
         }
 
-        var hash = _settings.Current.WebPasswordHash;
-
-        if (isEnabled && !string.IsNullOrWhiteSpace(newPassword))
-        {
-            // 设置了新密码就重新计算哈希，旧哈希立即失效。
-            hash = AuthService.HashPassword(newPassword);
-        }
-
-        var updated = _settings.Current with
+        var updated = current with
         {
             IsWebSharingEnabled = isEnabled,
             WebSharingPort = Math.Clamp(port, 1024, 65535),
-            WebPasswordHash = hash,
-            WebSharingBindAddress = bindAddress ?? _settings.Current.WebSharingBindAddress
+            WebSharingBindAddress = bindAddress ?? current.WebSharingBindAddress,
+            WebPasswordPlain = plain,
+            WebPasswordHash = hash
         };
 
         await _settings.SaveAsync(updated);
         SettingsChanged?.Invoke(this, updated);
 
+        OnPropertyChanged(nameof(WebAccessPassword));
+        OnPropertyChanged(nameof(WebAccessPasswordText));
+        OnPropertyChanged(nameof(IsWebPasswordEnabled));
+
+        await RestartWebServerAsync(updated);
+    }
+
+    /// <summary>当前访问密码的明文（未启用密码时为 null）；仅供界面回显。</summary>
+    public string? WebAccessPassword => _settings.Current.WebPasswordPlain;
+
+    /// <summary>
+    /// 是否已启用访问密码：明文或哈希任一存在即为真。
+    /// 旧版本只存哈希、无法回显明文，此时开关仍须显示为开启，否则会误判成「无密码」。
+    /// </summary>
+    public bool IsWebPasswordEnabled =>
+        !string.IsNullOrEmpty(WebAccessPassword)
+        || !string.IsNullOrEmpty(_settings.Current.WebPasswordHash);
+
+    /// <summary>界面显示的密码文本：旧版哈希解不出明文，明确提示需要重新生成。</summary>
+    public string WebAccessPasswordText =>
+        !string.IsNullOrEmpty(WebAccessPassword)
+            ? WebAccessPassword
+            : IsWebPasswordEnabled ? "旧密码（点「重新生成」更换）" : "未启用密码";
+
+    /// <summary>切换访问密码：开启时随机生成 6 位数字，关闭时清除哈希与明文，随后按需重建服务。</summary>
+    /// <param name="enabled">true 表示生成并启用；false 表示清除。</param>
+    /// <remarks>
+    /// 密码不再由用户自定义，因此不走 <see cref="AuthService.ValidatePasswordStrength"/>：
+    /// 那条规则要求 8 位以上且不能纯数字，与「6 位数字随机码」的形态互斥。
+    /// 强度改由「系统随机 + 登录限流（10 次/分钟）+ 失败锁定」共同承担，而不是字符复杂度。
+    /// </remarks>
+    public async Task SetWebPasswordEnabledAsync(bool enabled)
+    {
+        var plain = enabled ? GenerateWebPassword() : null;
+
+        var updated = _settings.Current with
+        {
+            WebPasswordPlain = plain,
+            WebPasswordHash = plain is null ? null : AuthService.HashPassword(plain)
+        };
+
+        await _settings.SaveAsync(updated);
+        SettingsChanged?.Invoke(this, updated);
+
+        OnPropertyChanged(nameof(WebAccessPassword));
+        OnPropertyChanged(nameof(WebAccessPasswordText));
+        OnPropertyChanged(nameof(IsWebPasswordEnabled));
+
+        await RestartWebServerAsync(updated);
+    }
+
+    /// <summary>生成 6 位随机数字密码；首位避免 0，防止被误读成位数不足。</summary>
+    private static string GenerateWebPassword()
+    {
+        const int Length = 6;
+        Span<char> buffer = stackalloc char[Length];
+        buffer[0] = (char)('1' + Random.Shared.Next(9));
+
+        for (var i = 1; i < Length; i++)
+        {
+            buffer[i] = (char)('0' + Random.Shared.Next(10));
+        }
+
+        return new string(buffer);
+    }
+
+    /// <summary>按给定设置重建 Web 服务实例并刷新状态；调用方负责先落盘并广播。</summary>
+    /// <param name="settings">已保存的设置快照。</param>
+    private async Task RestartWebServerAsync(AppSettings settings)
+    {
         // 端口或密码变更都需要重建服务器实例（AuthService 不可变）。
         if (_webServer is not null)
         {
@@ -1036,7 +1111,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             _webServer = null;
         }
 
-        if (!isEnabled)
+        if (!settings.IsWebSharingEnabled)
         {
             WebStatusText = "未启用";
             WebAccessUrls = [];
@@ -1066,11 +1141,27 @@ public sealed partial class SettingsViewModel : ObservableObject
         catch (Exception ex) when (ex is SocketException
                                       or IOException
                                       or InvalidOperationException
-                                      or ArgumentOutOfRangeException)
+                                      or ArgumentOutOfRangeException
+                                      or ObjectDisposedException)
         {
             WebStatusText = "启动失败：端口可能被占用或所选网卡地址已失效，请检查后重试。";
             WebAccessUrls = [];
         }
+    }
+
+    /// <summary>按当前设置自动恢复局域网共享（应用启动时调用）。</summary>
+    /// <remarks>
+    /// 必须经本类启动：服务器实例的唯一持有者是本类，绕开它启动会让「关闭共享」拿不到实例，
+    /// 监听无法停止、端口一直被占用。
+    /// </remarks>
+    public Task RestoreWebSharingAsync()
+    {
+        var settings = _settings.Current;
+
+        return ApplyWebSharingAsync(
+            settings.IsWebSharingEnabled,
+            settings.WebSharingPort,
+            settings.WebSharingBindAddress);
     }
 }
 

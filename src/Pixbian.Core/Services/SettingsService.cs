@@ -123,58 +123,70 @@ public sealed class JsonSettingsService : ISettingsService, IDisposable
         }
     }
 
-    /// <summary>解除 Web 密码哈希的保护；失败时置空，避免无效哈希让 Web 访问永远无法登录。</summary>
+    /// <summary>解除 Web 密码哈希与明文的保护；解密失败时置空，避免无效哈希让 Web 访问永远无法登录。</summary>
     /// <param name="settings">从磁盘读出的设置。</param>
     /// <remarks>
-    /// 旧版明文哈希（无保护前缀）原样放行，由下次 <see cref="SaveAsync"/> 自动升级；
+    /// 旧版明文值（无保护前缀）原样放行，由下次 <see cref="SaveAsync"/> 自动升级；
     /// 未注入保护器（测试或显式关闭）时原样放行。
     /// </remarks>
-    private AppSettings UnprotectHash(AppSettings settings)
-    {
-        var hash = settings.WebPasswordHash;
-
-        if (_hashProtector is null
-            || string.IsNullOrEmpty(hash)
-            || !_hashProtector.IsProtected(hash))
+    private AppSettings UnprotectHash(AppSettings settings) =>
+        settings with
         {
-            return settings;
+            WebPasswordHash = UnprotectValue(settings.WebPasswordHash, "密码哈希"),
+            WebPasswordPlain = UnprotectValue(settings.WebPasswordPlain, "密码明文")
+        };
+
+    /// <summary>保护 Web 密码哈希与明文后返回待持久化的副本；内存中的设置保持明文。</summary>
+    /// <param name="settings">归一化后的设置。</param>
+    /// <remarks>保护失败（如 DPAPI 不可用）按明文写入并告警——可用性优先于加密。</remarks>
+    private AppSettings ProtectHash(AppSettings settings) =>
+        settings with
+        {
+            WebPasswordHash = ProtectValue(settings.WebPasswordHash, "密码哈希"),
+            WebPasswordPlain = ProtectValue(settings.WebPasswordPlain, "密码明文")
+        };
+
+    /// <summary>解除单个值的保护；非受保护值原样返回。</summary>
+    private string? UnprotectValue(string? value, string label)
+    {
+        if (_hashProtector is null
+            || string.IsNullOrEmpty(value)
+            || !_hashProtector.IsProtected(value))
+        {
+            return value;
         }
 
         try
         {
-            return settings with { WebPasswordHash = _hashProtector.Unprotect(hash) };
+            return _hashProtector.Unprotect(value);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
             // 解密失败说明设置文件被篡改或跨机器复制（DPAPI 绑定用户与机器）：
-            // 保留无效哈希只会让共享永远无法登录，置空等价于重置密码。
-            AppLog.Warn("Settings", "Web 密码哈希解除保护失败，已重置（需重新设置密码）。");
-            return settings with { WebPasswordHash = null };
+            // 保留无效值只会让共享永远无法登录，置空等价于重置密码。
+            AppLog.Warn("Settings", $"Web {label}解除保护失败，已重置（需重新设置密码）。");
+            return null;
         }
     }
 
-    /// <summary>保护 Web 密码哈希后返回待持久化的副本；内存中的设置保持明文。</summary>
-    /// <param name="settings">归一化后的设置。</param>
-    /// <remarks>保护失败（如 DPAPI 不可用）按明文写入并告警——可用性优先于加密。</remarks>
-    private AppSettings ProtectHash(AppSettings settings)
+    /// <summary>保护单个值；已受保护或为空时原样返回。</summary>
+    private string? ProtectValue(string? value, string label)
     {
-        var hash = settings.WebPasswordHash;
-
         if (_hashProtector is null
-            || string.IsNullOrEmpty(hash)
-            || _hashProtector.IsProtected(hash))
+            || string.IsNullOrEmpty(value)
+            || _hashProtector.IsProtected(value))
         {
-            return settings;
+            return value;
         }
 
         try
         {
-            return settings with { WebPasswordHash = _hashProtector.Protect(hash) };
+            return _hashProtector.Protect(value);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
-            AppLog.Warn("Settings", "Web 密码哈希保护失败，本次按明文写入。");
-            return settings;
+            AppLog.Warn("Settings", $"Web {label}保护失败，本次按明文写入。");
+            return value;
         }
     }
 

@@ -1,13 +1,18 @@
 /**
  * 内嵌 Web 前端资源（M7）。
- * 职责：提供浏览器端的响应式界面——登录、网格浏览、缩略图加载与视频播放。
- * 复用约定：HTML、CSS、JS 三个资源分开返回，配合 CSP 的 script-src 'self'，
- *          页面内不允许任何内联脚本（防 XSS 落地）；
- *          JSON 数据写入 DOM 只用 textContent，杜绝 innerHTML 注入面。
- * 关键约束：所有用户数据（文件名）展示前必须经 textContent 写入，绝不拼接 HTML 字符串；
- *          视频缩略图不支持，列表直接用 video 元素加载元数据帧；
- *          翻页用 hasMore 标记，滚动到底自动加载。
+ * 职责：把 Web 目录的构建产物（首页、样式、脚本、图标 sprite）返回给浏览器。
+ * 复用约定：默认从程序集嵌入资源读取（LogicalName 为 web/<文件名>），路径即键、不拼路径；
+ *          Debug 构建下可经 PIXBIAN_WEB_DEV_ASSETS 改为直读 Web\dist，改前端后刷新即生效。
+ * 关键约束：开发期热读只接受 dist 下的单层文件名与白名单扩展名（html/css/js/svg），
+ *          请求路径仍只用于查表，永不参与目录跳转（目录遍历防线与嵌入资源路径一致）；
+ *          Release 构建把热读整段裁掉，行为与安全属性完全等同嵌入资源；
+ *          页面内不得出现内联脚本或内联样式（CSP 为 script-src/style-src 'self'）。
  */
+
+#if DEBUG
+using System.Collections.Frozen;
+using System.Diagnostics;
+#endif
 
 using Pixbian.WebServer.Http;
 
@@ -16,6 +21,12 @@ namespace Pixbian.WebServer;
 /// <summary>内嵌 Web 前端资源。</summary>
 public static class WebAssets
 {
+    /// <summary>资源名的统一前缀；与 csproj 的 EmbeddedResource LogicalName 保持同步。</summary>
+    private const string ResourcePrefix = "web/";
+
+    /// <summary>首页在资源表中的键。</summary>
+    private const string IndexPath = "/index.html";
+
     /// <summary>JSON 序列化选项（小驼峰，供前端直接消费）。</summary>
     public static System.Text.Json.JsonSerializerOptions JsonOptions { get; } = new()
     {
@@ -23,369 +34,230 @@ public static class WebAssets
     };
 
     /// <summary>主页 HTML。</summary>
-    public static HttpResponse Index() => HttpResponse.Html(Html);
+    public static HttpResponse Index()
+    {
+#if DEBUG
+        // 开发期优先读磁盘：省掉「改前端 → 重新 dotnet build → 重启」的循环。
+        if (TryReadDevelopmentAsset(IndexPath, out var developmentBytes))
+        {
+            return FromBytes(IndexPath, developmentBytes);
+        }
+#endif
 
-    /// <summary>样式表。</summary>
-    public static HttpResponse Stylesheet() => new()
+        if (Assets.Value.TryGetValue(IndexPath, out var bytes))
+        {
+            return FromBytes(IndexPath, bytes);
+        }
+
+        // 资源缺失只会发生在构建产物未生成时，属部署错误而非客户端问题。
+        return HttpResponse.Text(500, "Web assets missing.");
+    }
+
+    /// <summary>判断路径是否为已内嵌的静态资源（首页除外，首页由路由单独匹配）。</summary>
+    /// <param name="path">请求路径（不含查询串）。</param>
+    public static bool IsStaticAsset(string path)
+    {
+        if (path.Equals(IndexPath, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+#if DEBUG
+        var developmentDirectory = DevelopmentAssetDirectory;
+
+        if (developmentDirectory is not null
+            && IsSafeDevelopmentAssetName(path)
+            && File.Exists(Path.Combine(developmentDirectory, path[1..])))
+        {
+            return true;
+        }
+#endif
+
+        return Assets.Value.ContainsKey(path);
+    }
+
+    /// <summary>按路径返回静态资源；未登记的路径返回 404。</summary>
+    /// <param name="path">请求路径（不含查询串）；必须来自 <see cref="IsStaticAsset"/> 的判定。</param>
+    public static HttpResponse Static(string path)
+    {
+#if DEBUG
+        if (TryReadDevelopmentAsset(path, out var developmentBytes))
+        {
+            return FromBytes(path, developmentBytes);
+        }
+#endif
+
+        return Assets.Value.TryGetValue(path, out var bytes)
+            ? FromBytes(path, bytes)
+            : HttpResponse.Text(404, "Not Found");
+    }
+
+    /// <summary>按扩展名推断内容类型并组装 200 响应。</summary>
+    private static HttpResponse FromBytes(string path, byte[] bytes) => new()
     {
         StatusCode = 200,
-        ContentType = "text/css; charset=utf-8",
-        Body = System.Text.Encoding.UTF8.GetBytes(Css)
+        ContentType = MimeTypes.FromExtension(Path.GetExtension(path)),
+        Body = bytes
     };
 
-    /// <summary>脚本。</summary>
-    public static HttpResponse Script() => new()
+    /// <summary>资源表：资源名去掉前缀后加前导斜杠作为键；首次访问时加载并常驻。</summary>
+    private static readonly Lazy<Dictionary<string, byte[]>> Assets =
+        new(LoadAssets, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>从程序集读取全部 web/ 前缀资源。</summary>
+    private static Dictionary<string, byte[]> LoadAssets()
     {
-        StatusCode = 200,
-        ContentType = "text/javascript; charset=utf-8",
-        Body = System.Text.Encoding.UTF8.GetBytes(JavaScript)
-    };
+        var assembly = typeof(WebAssets).Assembly;
+        var map = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
-    private const string Html = """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>Pixbian</title>
-            <link rel="stylesheet" href="/app.css">
-        </head>
-        <body>
-            <header>
-                <h1>Pixbian</h1>
-                <div class="tools">
-                    <select id="kindFilter">
-                        <option value="">全部</option>
-                        <option value="image">图片</option>
-                        <option value="video">视频</option>
-                    </select>
-                    <input id="searchBox" type="search" placeholder="搜索文件名" autocomplete="off">
-                    <button id="logoutButton" type="button">登出</button>
-                </div>
-            </header>
-
-            <main id="grid" class="grid"></main>
-            <div id="loading" class="loading hidden">加载中…</div>
-            <div id="empty" class="empty hidden">媒体库为空，请先在桌面端添加文件夹并索引。</div>
-
-            <div id="loginOverlay" class="overlay hidden">
-                <form id="loginForm" class="login-card">
-                    <h2>需要密码</h2>
-                    <input id="passwordBox" type="password" placeholder="请输入访问密码" autocomplete="current-password">
-                    <button type="submit">进入</button>
-                    <p id="loginError" class="error hidden"></p>
-                </form>
-            </div>
-
-            <div id="viewer" class="overlay hidden">
-                <button id="viewerClose" class="viewer-close" type="button">×</button>
-                <div id="viewerContent" class="viewer-content"></div>
-                <div class="viewer-bar">
-                    <span id="viewerTitle"></span>
-                    <button id="favoriteButton" type="button">♥ 收藏</button>
-                </div>
-            </div>
-
-            <script src="/app.js"></script>
-        </body>
-        </html>
-        """;
-
-    private const string Css = """
-        :root { color-scheme: dark; }
-        * { box-sizing: border-box; }
-        body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #1a1a1a; color: #eee; }
-        header {
-            display: flex; align-items: center; justify-content: space-between;
-            gap: 12px; padding: 12px 16px; background: #242424;
-            position: sticky; top: 0; z-index: 5;
-        }
-        header h1 { margin: 0; font-size: 18px; }
-        .tools { display: flex; gap: 8px; }
-        input, select, button {
-            background: #333; color: #eee; border: 1px solid #444;
-            border-radius: 6px; padding: 6px 10px; font: inherit;
-        }
-        button { cursor: pointer; }
-        button:hover { background: #3d3d3d; }
-        .grid {
-            display: grid; gap: 8px; padding: 12px;
-            grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-        }
-        .tile {
-            position: relative; aspect-ratio: 1; background: #2a2a2a;
-            border-radius: 6px; overflow: hidden; cursor: pointer; border: none; padding: 0;
-        }
-        .tile img, .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
-        .tile.video::after {
-            content: ""; position: absolute; inset: 0;
-            background: linear-gradient(135deg, #333 0%, #222 100%);
-        }
-        .tile.video .play {
-            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-            font-size: 30px; color: #ddd; pointer-events: none;
-        }
-        .tile .name {
-            position: absolute; left: 0; right: 0; bottom: 0;
-            padding: 4px 6px; font-size: 11px; color: #ddd;
-            background: rgba(0,0,0,.55); white-space: nowrap;
-            overflow: hidden; text-overflow: ellipsis; text-align: left;
-        }
-        .tile .badge {
-            position: absolute; top: 6px; right: 6px; font-size: 12px;
-            background: rgba(0,0,0,.55); border-radius: 4px; padding: 2px 5px;
-        }
-        .loading, .empty { text-align: center; padding: 32px; color: #888; }
-        .hidden { display: none !important; }
-        .overlay {
-            position: fixed; inset: 0; background: rgba(0,0,0,.82);
-            display: flex; align-items: center; justify-content: center; z-index: 10;
-        }
-        .login-card {
-            display: flex; flex-direction: column; gap: 12px;
-            padding: 24px; background: #242424; border-radius: 10px; min-width: 280px;
-        }
-        .login-card h2 { margin: 0 0 4px; font-size: 16px; }
-        .error { color: #f66; margin: 0; font-size: 13px; }
-        .viewer-content {
-            max-width: 96vw; max-height: 86vh; display: flex; align-items: center; justify-content: center;
-        }
-        .viewer-content img, .viewer-content video { max-width: 96vw; max-height: 86vh; border-radius: 6px; }
-        .viewer-bar {
-            position: fixed; left: 0; right: 0; bottom: 0;
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 10px 16px; background: rgba(20,20,20,.92);
-        }
-        .viewer-close {
-            position: fixed; top: 12px; right: 16px; font-size: 22px;
-            width: 40px; height: 40px; border-radius: 50%;
-        }
-        """;
-
-    private const string JavaScript = """
-        (function () {
-            "use strict";
-
-            const grid = document.getElementById("grid");
-            const loading = document.getElementById("loading");
-            const empty = document.getElementById("empty");
-            const loginOverlay = document.getElementById("loginOverlay");
-            const loginForm = document.getElementById("loginForm");
-            const passwordBox = document.getElementById("passwordBox");
-            const loginError = document.getElementById("loginError");
-            const kindFilter = document.getElementById("kindFilter");
-            const searchBox = document.getElementById("searchBox");
-            const logoutButton = document.getElementById("logoutButton");
-            const viewer = document.getElementById("viewer");
-            const viewerContent = document.getElementById("viewerContent");
-            const viewerTitle = document.getElementById("viewerTitle");
-            const viewerClose = document.getElementById("viewerClose");
-            const favoriteButton = document.getElementById("favoriteButton");
-
-            let offset = 0;
-            const limit = 60;
-            let hasMore = true;
-            let loadingPage = false;
-            let currentId = null;
-
-            async function fetchJson(url, options) {
-                const response = await fetch(url, options);
-                if (response.status === 401) {
-                    showLogin();
-                    throw new Error("unauthorized");
-                }
-                if (!response.ok) {
-                    throw new Error("http " + response.status);
-                }
-                return response.json();
+        foreach (var name in assembly.GetManifestResourceNames())
+        {
+            if (!name.StartsWith(ResourcePrefix, StringComparison.Ordinal))
+            {
+                continue;
             }
 
-            function showLogin() {
-                loginOverlay.classList.remove("hidden");
+            using var stream = assembly.GetManifestResourceStream(name);
+
+            if (stream is null)
+            {
+                continue;
             }
 
-            function hideLogin() {
-                loginOverlay.classList.add("hidden");
-                loginError.classList.add("hidden");
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            map["/" + name[ResourcePrefix.Length..]] = buffer.ToArray();
+        }
+
+        return map;
+    }
+
+#if DEBUG
+    /// <summary>开发期热读的开关环境变量；值为 1/true 时自动探测，其他非空值视为显式目录。</summary>
+    private const string DevelopmentDirectoryVariable = "PIXBIAN_WEB_DEV_ASSETS";
+
+    /// <summary>自动探测时向上查找的最大层数：产物目录到仓库根通常不超过 6 层。</summary>
+    private const int DevelopmentProbeDepth = 8;
+
+    /// <summary>开发期可热读的扩展名白名单；其余扩展名一律回落到嵌入资源。</summary>
+    private static readonly FrozenSet<string> DevelopmentAssetExtensions =
+        new[] { ".html", ".css", ".js", ".svg", ".webmanifest" }
+            .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>开发期热读目录；null 表示使用嵌入资源（Release 下恒为 null）。</summary>
+    private static readonly string? DevelopmentAssetDirectory = ResolveDevelopmentAssetDirectory();
+
+    /// <summary>解析热读目录：空白表示关闭；1/true 自动探测；其他值按绝对目录校验。</summary>
+    private static string? ResolveDevelopmentAssetDirectory()
+    {
+        var configured = Environment.GetEnvironmentVariable(DevelopmentDirectoryVariable);
+
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return null;
+        }
+
+        var value = configured.Trim();
+        var directory = value is "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)
+            ? ProbeDevelopmentAssetDirectory()
+            : value;
+
+        if (directory is null)
+        {
+            Debug.WriteLine($"[WebAssets] 未探测到 Web\\dist，回落到嵌入资源（{DevelopmentDirectoryVariable}={value}）。");
+            return null;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(directory);
+
+            if (Directory.Exists(fullPath))
+            {
+                Debug.WriteLine($"[WebAssets] 开发期热读目录：{fullPath}");
+                return fullPath;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // 非法路径属于开发期配置错误，回落即可，不得影响页面可用性。
+        }
+
+        Debug.WriteLine($"[WebAssets] 目录不存在：{directory}，回落到嵌入资源。");
+        return null;
+    }
+
+    /// <summary>从产物目录逐级向上查找仓库内的 Web\dist（仅开发期使用）。</summary>
+    private static string? ProbeDevelopmentAssetDirectory()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+
+        for (var depth = 0; depth < DevelopmentProbeDepth && current is not null; depth++)
+        {
+            var candidate = Path.Combine(current.FullName, "src", "Pixbian.WebServer", "Web", "dist");
+
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
             }
 
-            loginForm.addEventListener("submit", async function (event) {
-                event.preventDefault();
-                try {
-                    const response = await fetch("/api/login", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ password: passwordBox.value })
-                    });
-                    if (!response.ok) {
-                        const data = await response.json();
-                        loginError.textContent = data.error || "登录失败";
-                        loginError.classList.remove("hidden");
-                        return;
-                    }
-                    passwordBox.value = "";
-                    hideLogin();
-                    resetAndLoad();
-                } catch (error) {
-                    loginError.textContent = "网络错误，请重试";
-                    loginError.classList.remove("hidden");
-                }
-            });
+            current = current.Parent;
+        }
 
-            function buildTile(item) {
-                const tile = document.createElement("button");
-                tile.className = "tile";
-                tile.type = "button";
+        return null;
+    }
 
-                if (item.kind === "video") {
-                    // 网格不放内嵌 video 元素：每个 video 都是一次 /media 元数据请求，
-                    // 数十个格子会把移动端带宽与 DOM 压力打满；占位样式 + 点击后播放即可。
-                    tile.className += " video";
-                    const play = document.createElement("span");
-                    play.className = "play";
-                    play.textContent = "▶";
-                    tile.appendChild(play);
-                } else {
-                    const image = document.createElement("img");
-                    image.loading = "lazy";
-                    image.src = "/thumb/" + item.id;
-                    image.alt = "";
-                    tile.appendChild(image);
-                }
+    /// <summary>判断路径能否映射到 dist 下的单层文件名：只允许字母数字与 . _ -，且扩展名在白名单内。</summary>
+    /// <param name="path">请求路径（含前导斜杠）。</param>
+    private static bool IsSafeDevelopmentAssetName(string path)
+    {
+        if (path.Length < 2 || path[0] != '/')
+        {
+            return false;
+        }
 
-                if (item.isFavorite) {
-                    const badge = document.createElement("span");
-                    badge.className = "badge";
-                    badge.textContent = "♥";
-                    tile.appendChild(badge);
-                }
+        var name = path[1..];
 
-                const name = document.createElement("span");
-                name.className = "name";
-                name.textContent = item.fileName;
-                tile.appendChild(name);
+        foreach (var character in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or '-'))
+            {
+                return false;
+            }
+        }
 
-                tile.addEventListener("click", function () { openViewer(item); });
-                return tile;
+        return DevelopmentAssetExtensions.Contains(Path.GetExtension(name));
+    }
+
+    /// <summary>读取热读目录中的文件；任何失败都回落到嵌入资源。</summary>
+    private static bool TryReadDevelopmentAsset(string path, out byte[] bytes)
+    {
+        bytes = [];
+
+        var directory = DevelopmentAssetDirectory;
+
+        if (directory is null || !IsSafeDevelopmentAssetName(path))
+        {
+            return false;
+        }
+
+        var fullPath = Path.Combine(directory, path[1..]);
+
+        try
+        {
+            if (!File.Exists(fullPath))
+            {
+                return false;
             }
 
-            async function loadPage() {
-                if (loadingPage || !hasMore) { return; }
-
-                loadingPage = true;
-                loading.classList.remove("hidden");
-
-                try {
-                    const params = new URLSearchParams({
-                        offset: String(offset),
-                        limit: String(limit)
-                    });
-                    if (kindFilter.value) { params.set("kind", kindFilter.value); }
-                    if (searchBox.value.trim()) { params.set("q", searchBox.value.trim()); }
-
-                    const data = await fetchJson("/api/items?" + params.toString());
-
-                    data.items.forEach(function (item) {
-                        grid.appendChild(buildTile(item));
-                    });
-
-                    offset += data.items.length;
-                    hasMore = data.hasMore;
-                    empty.classList.toggle("hidden", offset > 0);
-                } catch (error) {
-                    if (error.message !== "unauthorized") {
-                        empty.textContent = "加载失败，请刷新重试。";
-                        empty.classList.remove("hidden");
-                    }
-                } finally {
-                    loading.classList.add("hidden");
-                    loadingPage = false;
-                }
-            }
-
-            function resetAndLoad() {
-                offset = 0;
-                hasMore = true;
-                grid.replaceChildren();
-                empty.classList.add("hidden");
-                loadPage();
-            }
-
-            function openViewer(item) {
-                currentId = item.id;
-                viewerContent.replaceChildren();
-
-                if (item.kind === "video") {
-                    const video = document.createElement("video");
-                    video.controls = true;
-                    video.autoplay = true;
-                    video.src = "/media/" + item.id;
-                    viewerContent.appendChild(video);
-                } else {
-                    // 两级加载：先 320px 缩略图垫场（与桌面端查看器同一策略），
-                    // 原图就绪后才替换——移动端不再对着黑屏等完整原图下载。
-                    const preview = document.createElement("img");
-                    preview.src = "/thumb/" + item.id;
-                    preview.alt = item.fileName;
-                    viewerContent.appendChild(preview);
-
-                    const full = document.createElement("img");
-                    full.alt = "";
-                    full.addEventListener("load", function () {
-                        // 守卫：用户在原图下载期间关闭查看器或切换条目时不得替换。
-                        if (currentId === item.id) { viewerContent.replaceChildren(full); }
-                    });
-                    full.src = "/media/" + item.id;
-                    viewerContent.appendChild(full);
-                }
-
-                viewerTitle.textContent = item.fileName;
-                viewer.classList.remove("hidden");
-            }
-
-            function closeViewer() {
-                viewerContent.replaceChildren();
-                viewer.classList.add("hidden");
-                currentId = null;
-            }
-
-            viewerClose.addEventListener("click", closeViewer);
-            viewer.addEventListener("click", function (event) {
-                if (event.target === viewer) { closeViewer(); }
-            });
-
-            kindFilter.addEventListener("change", resetAndLoad);
-
-            logoutButton.addEventListener("click", async function () {
-                try {
-                    await fetch("/api/logout", { method: "POST" });
-                } catch (error) {
-                    // 请求失败也照常进入登录态：登出是本地的展示语义，令牌过期由服务端兜底。
-                }
-                resetAndLoad();
-                showLogin();
-            });
-
-            let searchTimer = null;
-            searchBox.addEventListener("input", function () {
-                clearTimeout(searchTimer);
-                searchTimer = setTimeout(resetAndLoad, 400);
-            });
-
-            window.addEventListener("scroll", function () {
-                if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 400) {
-                    loadPage();
-                }
-            });
-
-            fetchJson("/api/items?limit=1").then(function () {
-                resetAndLoad();
-            }).catch(function (error) {
-                if (error.message !== "unauthorized") {
-                    empty.textContent = "无法连接服务。";
-                    empty.classList.remove("hidden");
-                }
-            });
-        })();
-        """;
+            bytes = File.ReadAllBytes(fullPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 文件被编辑器占用或权限不足：回落嵌入资源，页面仍可打开。
+            return false;
+        }
+    }
+#endif
 }

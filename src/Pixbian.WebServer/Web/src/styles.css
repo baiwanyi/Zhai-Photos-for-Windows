@@ -1,0 +1,109 @@
+/*
+ * 局域网 Web 页面的 Tailwind 入口。
+ * 职责：声明主题与布局令牌，并保留无法用纯工具类表达的样式——顶栏高度、滚动条隐藏与磁贴。
+ * 复用约定：模板与脚本里的样式一律写成工具类，此处只留「必须留在样式表」的部分，不新增组件类。
+ * 关键约束：产物 /app.css 是同源静态文件，不得改成 CDN 或运行时 JIT（CSP 禁止外链脚本与样式）；
+ *          .hidden 必须是 !important：它与 flex/grid 同处一个元素时要压过工具类的 display；
+ *          栏高与栏内顶部安全区只由 --top-bar-height / .top-bar 表达，别处不要另算一份；
+ *          模板中不得出现内联 style 属性（CSP 的 style-src 'self' 会拦截）。
+ */
+@import "tailwindcss" source(none);
+
+@source "./index.html";
+@source "./app.js";
+
+@theme {
+    --font-sans: "Segoe UI", system-ui, sans-serif;
+
+    /* 表面色分三级（页面 / 浮起 / 输入与悬停）+ 分隔线、两级文字：模板只引用语义名，不写色值。 */
+    --color-surface: #1a1a1a;
+    --color-surface-raised: #242424;
+    --color-surface-input: #333333;
+    --color-surface-hover: #3d3d3d;
+    --color-surface-tile: #2a2a2a;
+    --color-line: #444444;
+    --color-ink: #eeeeee;
+    --color-ink-muted: #888888;
+
+    /* 顶栏下缘阴影：栏贴在视口顶部，向上投影会被视口裁掉，只有向下投才看得见。
+       做成主题变量是为了模板继续写原生类名 shadow-header——任意值类全仓禁用。 */
+    --shadow-header: 0 2px 6px 0 rgb(0 0 0 / 0.3);
+}
+
+@layer base {
+    :root {
+        color-scheme: dark;
+
+        /* 栏高 = 内容区 3.5rem（按钮 40 + 上下各 8）+ 顶部安全区（iPhone 刘海 / 状态栏）。
+           安全区必须算在栏里而不是 body 上：栏 sticky 吸附后会贴到视口顶端，
+           只有栏自己撑出这段高度，栏内按钮才不会钻到状态栏底下。 */
+        --top-bar-height: calc(3.5rem + env(safe-area-inset-top));
+    }
+
+    /* 隐藏根滚动条但保留滚动能力：滚动条（含 scrollbar-gutter 预留的槽位）会占掉视口右侧
+       一条宽度，而固定在视口边缘的栏，其包含块不含该区域，栏因此永远贴不到视口右缘。
+       移动端本就没有可见滚动条；桌面端可用滚轮、键盘与触控板滚动。 */
+    html {
+        scrollbar-width: none;
+    }
+
+    html::-webkit-scrollbar {
+        display: none;
+    }
+}
+
+@layer components {
+    /* 顶部栏：height 与 padding-top 同源地把安全区算进去，flex 居中的按钮才不会随设备偏移。
+       ::after 是向下溢出 1px 的条带，背景继承栏本身——滚动态换成半透明磨砂时它跟着一起变，
+       不必在两处各维护一份颜色。 */
+    .top-bar {
+        height: var(--top-bar-height);
+        padding-top: calc(0.5rem + env(safe-area-inset-top));
+        padding-bottom: 0.5rem;
+    }
+
+    .top-bar::after {
+        @apply pointer-events-none absolute inset-x-0 top-full h-px bg-inherit content-[''];
+    }
+
+    /* 播放器内部的翻页滚动条必须隐藏：全屏视频上出现滚动条会破坏沉浸感；
+       伪元素与 scrollbar-width 都没有原生工具类，故留在样式表。 */
+    .player-track {
+        scrollbar-width: none;
+    }
+
+    .player-track::-webkit-scrollbar {
+        display: none;
+    }
+
+    /* 磁贴由脚本创建，且视频占位依赖 ::after 伪元素，无法用纯工具类表达。 */
+
+    /* min-h 只兜底「懒加载未开始且 API 未给宽高」时的 0 高度，不限制正常图片的高度。
+       图片磁贴不响应点击，故不设 cursor-pointer；视频磁贴单独声明为可点击。 */
+    .tile {
+        @apply relative block min-h-24 w-full touch-manipulation overflow-hidden border-0 bg-surface-tile p-0;
+    }
+
+    /* 高度自适应：容器高度由图片原始比例决定，单列信息流完整展示、不裁切。 */
+    .tile img {
+        @apply block h-auto w-full;
+    }
+
+    .tile video {
+        @apply block w-full;
+    }
+
+    /* 视频没有可用缩略图，用 16:9 占位避免塌陷成 0 高；点击进入播放器。 */
+    .tile.video {
+        @apply aspect-video cursor-pointer;
+    }
+
+    /* 视频占位：渐变底 + 播放图标，避免每格一次 /media 元数据请求。 */
+    .tile.video::after {
+        @apply absolute inset-0 bg-linear-to-br from-neutral-700 to-neutral-900 content-[''];
+    }
+
+    .tile.video .play {
+        @apply pointer-events-none absolute inset-0 flex items-center justify-center text-neutral-300;
+    }
+}

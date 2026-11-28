@@ -1,17 +1,19 @@
 /**
  * 主窗口代码后置——导航（partial）。
  * 职责：NavigationView 分组展开交互（点行只导航、点箭头才折叠）、导航项选中分派
- *      （根目标 / 媒体文件夹 / 分类 / 收藏分组）、页面装载、搜索输入下发、设置页跳转，
- *      以及扫描源目录失效时的导航守卫与回落。
+ *      （根目标 / 媒体文件夹 / 子目录 / 分类 / 收藏分组）、页面装载、搜索输入下发、
+ *      设置页跳转，以及扫描源目录失效时的导航守卫与回落。
  * 复用约定：页面实例与视图模型均由依赖注入提供；过滤条件一律委托 GalleryViewModel 的
- *          Apply* 方法，本文件不写查询；目录存在性判定与左栏子项灰显共用同一口径。
+ *          Apply* 方法，本文件不写查询；扫描源与子目录共用 ShowMediaFolderAsync 一条装载链路，
+ *          目录存在性判定与左栏子项灰显共用同一口径。
  * 关键约束：回调内同步改 NavigationViewItem.IsExpanded 会重入控件展开逻辑并使进程
  *          fail-fast——改写一律经 TryEnqueue 延后一拍；ItemInvoked 无法区分点行与点箭头，
  *          只能按 PointerPressed 落点判定（箭头在行右端约 44px 内）；
  *          目录失效回落只在「正在浏览该目录」时触发，且必须经 SelectedItem 走正常导航路径，
- *          否则左栏高亮会与实际视图不一致。
+ *          否则左栏高亮会与实际视图不一致；子目录过滤同样含其全部下级目录。
  */
 
+using System.IO;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -30,7 +32,7 @@ public sealed partial class MainWindow
     /// <summary>当前按分类过滤的主键；刷新分类完成后据此重放过滤，非分类过滤上下文为 null。</summary>
     private long? _activeCategoryFilter;
 
-    /// <summary>当前按扫描源过滤的目录路径；目录失效时据此回落到图库根，非文件夹上下文为 null。</summary>
+    /// <summary>当前按目录过滤的路径（扫描源或其子目录）；目录失效时据此回落到图库根，非文件夹上下文为 null。</summary>
     private string? _activeMediaFolderPath;
 
     /// <summary>图库分组的展开状态：只由右侧展开箭头改变，点行本身导航时不改。</summary>
@@ -154,6 +156,13 @@ public sealed partial class MainWindow
             return;
         }
 
+        // 子目录项：Tag 前缀之后即完整路径，直接按该目录过滤，无需再回查扫描源集合。
+        if (tag.StartsWith(MediaSubFolderTagPrefix, StringComparison.Ordinal))
+        {
+            _ = SelectMediaSubFolderAsync(tag[MediaSubFolderTagPrefix.Length..]);
+            return;
+        }
+
         if (tag.StartsWith(CategoryTagPrefix, StringComparison.Ordinal))
         {
             if (long.TryParse(tag.AsSpan(CategoryTagPrefix.Length), out var categoryId))
@@ -228,15 +237,40 @@ public sealed partial class MainWindow
             return;
         }
 
+        await ShowMediaFolderAsync(folder.Path, folder.DisplayName, startSlideShow);
+    }
+
+    /// <summary>选中扫描源下的子目录项：切到图库页并按该子目录过滤（含其全部下级目录）。</summary>
+    /// <param name="path">子目录完整路径，取自导航项 Tag。</param>
+    private async Task SelectMediaSubFolderAsync(string path)
+    {
+        var directory = new DirectoryInfo(path);
+
+        // 目录已失效时不进入：左栏树下次重建会移除该项，此处兜住重建前的残留点击。
+        if (!directory.Exists)
+        {
+            await ShowInfoDialogAsync($"文件夹不存在或不可访问：\n\n{path}");
+            return;
+        }
+
+        await ShowMediaFolderAsync(path, directory.Name);
+    }
+
+    /// <summary>按指定目录过滤图库并装载页面；可选以当前结果从第一项开始幻灯片放映。</summary>
+    /// <param name="path">目录完整路径。</param>
+    /// <param name="displayName">目录显示名，用于页头标题。</param>
+    /// <param name="startSlideShow">是否在过滤完成后直接开始放映。</param>
+    private async Task ShowMediaFolderAsync(string path, string displayName, bool startSlideShow = false)
+    {
         CloseViewerIfVisible();
         _activeCategoryFilter = null;
-        _activeMediaFolderPath = folder.Path;
+        _activeMediaFolderPath = path;
         _currentTarget = NavigationTarget.AllPhotos;
         NotifyTargetChanged();
         ShowPage(_galleryPage);
         OnPropertyChanged(nameof(SearchPlaceholder));
 
-        await _gallery.ApplyMediaFolderFilterAsync(folder.Path, folder.DisplayName);
+        await _gallery.ApplyMediaFolderFilterAsync(path, displayName);
 
         if (!startSlideShow)
         {

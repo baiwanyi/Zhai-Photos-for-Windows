@@ -551,6 +551,7 @@
                                     <TextBlock
                                         Style="{StaticResource BodyStrongTextBlockStyle}"
                                         Text="刷新库"/>
+
                                     <StackPanel
                                         Orientation="Horizontal"
                                         Spacing="8">
@@ -567,10 +568,13 @@
                                     </StackPanel>
                                 </StackPanel>
 
+                                <!-- 索引期间由 StartIndexingCommand 的 CanExecute 自动禁用：
+                                     视图模型在进入 / 退出索引时都会 NotifyCanExecuteChanged，
+                                     不必再单独绑 IsIndexing 取反。 -->
                                 <Button
                                     Grid.Column="2"
                                     VerticalAlignment="Center"
-                                    Click="OnStartIndexingClick"
+                                    Command="{x:Bind ViewModel.StartIndexingCommand}"
                                     Content="立即索引"/>
                             </Grid>
                         </StackPanel>
@@ -1369,7 +1373,7 @@
                                         SelectionChanged="OnWebBindSelectionChanged"/>
                                 </Grid>
 
-                                <!-- 行：访问密码 -->
+                                <!-- 行：访问密码（随机生成、不可自定义）：开关控制有无，明文供抄录到手机。 -->
                                 <Grid BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                                       BorderThickness="0,0,0,1"
                                       Style="{StaticResource SettingsRowStyle}">
@@ -1387,15 +1391,31 @@
                                         <TextBlock
                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                             Style="{StaticResource CaptionTextBlockStyle}"
-                                            Text="留空则沿用旧密码"/>
+                                            Text="开启后自动生成 6 位数字密码，关闭则无需密码即可访问"/>
                                     </StackPanel>
 
-                                    <PasswordBox
-                                        x:Name="WebPasswordBox"
+                                    <StackPanel
                                         Grid.Column="1"
-                                        PlaceholderText="输入新密码"
-                                        Width="180"
-                                        LostFocus="OnWebSettingLostFocus"/>
+                                        VerticalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Spacing="8">
+                                        <!-- 密码按钮：文案就是密码，点一下即复制；未启用时显示「未启用密码」并禁用。
+                                             换密码只靠左侧开关（每次开关切换都会重新生成），故不再单独提供刷新按钮。 -->
+                                        <Button
+                                            x:Name="CopyPasswordButton"
+                                            MinWidth="96"
+                                            Click="OnCopyWebPasswordClick"
+                                            Content="{x:Bind ViewModel.WebAccessPasswordText, Mode=OneWay}"
+                                            FontFamily="Consolas"
+                                            FontSize="14"
+                                            IsEnabled="{x:Bind IsWebPasswordOn, Mode=OneWay}"
+                                            ToolTipService.ToolTip="点击复制密码"/>
+                                        <ToggleSwitch
+                                            x:Name="WebPasswordToggle"
+                                            MinWidth="0"
+                                            IsOn="{x:Bind IsWebPasswordOn, Mode=OneWay}"
+                                            Toggled="OnWebPasswordToggled"/>
+                                    </StackPanel>
                                 </Grid>
 
                                 <!-- 服务状态与访问地址同行：地址渲染为链接，点击用默认浏览器打开。

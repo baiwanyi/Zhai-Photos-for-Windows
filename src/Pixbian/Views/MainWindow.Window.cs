@@ -10,12 +10,14 @@
  */
 
 using System.IO;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using Windows.Graphics;
 using Pixbian.Core.Models;
+using Pixbian.Core.Utilities;
 
 namespace Pixbian.Views;
 
@@ -95,9 +97,80 @@ public sealed partial class MainWindow
     {
         UpdateTitleBarPassthrough();
 
+        // 图标只在首次激活时设置一次：构造函数阶段 HWND 与 AppWindow 尚未完全绑定，
+        // 那时设置会被后续初始化覆盖，任务栏表现为一直空白。
+        if (!_windowIconApplied)
+        {
+            _windowIconApplied = true;
+            ApplyWindowIcon();
+        }
+
         // 切回应用时复查扫描源目录：外接盘拔出、网络盘断开只在此刻才可能被察觉，
         // 探测本身在线程池执行，不阻塞激活路径。
         _ = RefreshFolderAvailabilityAsync();
+    }
+
+    /// <summary>是否已设置过窗口图标；图标不随激活次数变化，只设一次。</summary>
+    private bool _windowIconApplied;
+
+    private const uint WmSetIcon = 0x0080;
+    private const int IconSmall = 0;
+    private const int IconBig = 1;
+    private const uint ImageIcon = 1;
+    private const uint LrLoadFromFile = 0x0010;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadImage(IntPtr hinst, string name, uint type, int cx, int cy, uint load);
+
+    /// <summary>设置窗口图标（标题栏 / 任务栏 / Alt+Tab）；文件缺失或加载失败时保持系统默认。</summary>
+    /// <remarks>
+    /// 只走 Win32 WM_SETICON：曾同时调用 AppWindow.SetIcon 与 WM_SETICON，两者设置同一个窗口图标，
+    /// 而框架路径会在激活之后再次刷新标题栏，把 Win32 设置结果覆盖成空图标（任务栏表现为透明）。
+    /// ICON_BIG 同时服务任务栏与 Alt+Tab，ICON_SMALL 服务标题栏左上角。
+    /// 传给窗口的 HICON 由系统接管生命周期，此处不 DestroyIcon。
+    /// </remarks>
+    private void ApplyWindowIcon()
+    {
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+
+        if (!File.Exists(iconPath))
+        {
+            AppLog.Warn("Shell", "未找到应用图标文件，任务栏图标使用系统默认。");
+            return;
+        }
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+        if (hwnd == IntPtr.Zero)
+        {
+            AppLog.Warn("Shell", "窗口句柄不可用，跳过任务栏图标的 Win32 设置。");
+            return;
+        }
+
+        var big = LoadImage(IntPtr.Zero, iconPath, ImageIcon, 32, 32, LrLoadFromFile);
+        var small = LoadImage(IntPtr.Zero, iconPath, ImageIcon, 16, 16, LrLoadFromFile);
+
+        if (big != IntPtr.Zero)
+        {
+            SendMessage(hwnd, WmSetIcon, IconBig, big);
+        }
+
+        if (small != IntPtr.Zero)
+        {
+            SendMessage(hwnd, WmSetIcon, IconSmall, small);
+        }
+
+        if (big == IntPtr.Zero && small == IntPtr.Zero)
+        {
+            AppLog.Warn("Shell", "LoadImage 未能加载应用图标，任务栏图标使用系统默认。");
+        }
+        else
+        {
+            AppLog.Info("Shell", "窗口图标已设置（Win32 WM_SETICON）。");
+        }
     }
 
     /// <summary>

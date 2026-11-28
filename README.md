@@ -96,12 +96,47 @@ dotnet build -c Release -p:Platform=ARM64
 
 发布产物可直接拷贝整个 `artifacts\win-x64` 目录到目标机器运行，免安装、免管理员权限。
 
+### 局域网 Web 前端（Tailwind + lucide）
+
+浏览器端页面源码位于 `src/Pixbian.WebServer/Web/src`：样式由 Tailwind v4 编译，图标从 lucide 取子集生成
+sprite。产物 `Web/dist` 作为嵌入资源打进程序集并**随仓库提交**，因此日常开发、构建与 CI 都不需要 Node：
+
+```powershell
+# 仅在修改 Web\src 或 Web\tools 后执行（要求 Node 20+ 与 pnpm）
+.\scripts\Build-WebAssets.ps1
+```
+
+产物改动必须一并提交，否则程序集里仍是旧页面。构建脚本会在编译期拦截会被 CSP 拒绝的写法
+（内联脚本、内联 style 属性）以及 `innerHTML` 等不安全写入。
+
+本地预览按「是否需要真实数据」三选一：
+
+| 场景 | 做法 |
+|---|---|
+| 只调样式与交互 | `pnpm --dir src/Pixbian.WebServer/Web run preview`，访问 `http://localhost:5173/` |
+| 前端热更新，不等 .NET 构建 | 设 `PIXBIAN_WEB_DEV_ASSETS=1` 后启动应用（**仅 Debug 构建生效**），改 `Web/dist` 后刷新浏览器 |
+| 核对真实行为（鉴权、CSP、Range） | 应用内「设置 → 局域网访问」开启后访问 `:8756` |
+
+`preview` 启动时会先重建一次产物，运行中改 `Web/src` 会自动重建（150ms 防抖、构建串行），刷新浏览器即可；
+设 `PIXBIAN_PREVIEW_NO_BUILD=1` 可跳过自动构建、只看现有产物。
+
+预览服务器优先读取 `src/Pixbian.WebServer/Web/src/images` 下的本地图片与视频（支持 Range，视频可拖进度条），
+把素材放进去即可用真实文件核对网格与查看器；该目录内容不入库，目录为空时回落到合成数据。
+预览不实现鉴权与 CSP，加 `PIXBIAN_PREVIEW_REQUIRE_LOGIN=1` 可模拟需要密码的场景。
+行为结论一律以真实服务为准。
+
+手机端可在浏览器菜单里选「添加到主屏幕」：页面带 `manifest.webmanifest`（`display: standalone`）与
+`apple-mobile-web-app-*` meta，装到桌面后打开即为无地址栏的独立窗口，状态栏 / 地址栏配色取 `theme-color`。
+该能力不依赖 HTTPS（本项目是局域网 HTTP），但 Fullscreen API 与 Service Worker 在此环境不可用，
+微信等内置浏览器也不识别；状态栏 `theme-color`、manifest 的 `theme_color` 与 `styles.css` 的
+`--color-surface` 三处色值必须保持一致。
+
 ### 首次使用
 
 1. 启动后点击标题栏「设置」，在「媒体库」中点「添加文件夹」，选择照片目录。
 2. 点击「立即索引」，等待扫描完成（状态栏显示进度）。
 3. 回到「图库」即可看到缩略图；**双击图片**打开查看器，**双击视频**进入播放。
-4. （可选）「设置 → 局域网访问」打开开关并设置端口与密码，同网段设备用浏览器访问即可。
+4. （可选）先在桌面端把要共享的照片/视频**标记收藏**，再到「设置 → 局域网访问」打开开关；需要密码时打开「访问密码」开关（程序自动生成 6 位数字并显示在设置页）。局域网页面只展示收藏夹内容，同网段设备用浏览器访问即可。密码只对本次共享有效：**每次重新打开局域网共享都会换一个新密码**，手机端需重新登录（也可在设置页点「重新生成」手动更换）。
 
 ---
 
@@ -215,6 +250,7 @@ Core       →  仅 .NET BCL
 - **认证**：Web 密码使用 PBKDF2（SHA-256，10 万次迭代，16 字节随机盐，32 字节哈希）存储，格式为 `迭代数(十进制).盐(Base64).哈希(Base64)`；密码校验用 `CryptographicOperations.FixedTimeEquals` 恒定时间比较，会话令牌只作服务端内存字典的键、不参与客户端可控的逐字节比较；令牌为 256 位 CSPRNG，仅存内存，8 小时过期，重启即失效。
 - **暴力破解与滥用**：同一 IP 登录失败 5 次锁定 15 分钟；分桶固定窗口限流（登录 10 次 / 分钟、一般请求 300 次 / 分钟）。
 - **传输与暴露面**：服务为**明文 HTTP（无 TLS）**，默认可监听全部网卡；设置页可指定监听网卡收敛暴露面，当前网络为「公用」时拒绝启动。完整威胁模型、使用前提与反向代理示例见 [`docs/局域网共享安全前提.md`](docs/局域网共享安全前提.md)。
+- **暴露范围**：局域网页面只返回**已收藏**的图片与视频；列表、详情、缩略图与媒体流四处一致校验，即使猜到主键也无法越过收藏范围。
 - **密钥**：不硬编码任何密钥，密码哈希仅存于本机配置文件（DPAPI 保护）；应用为**单实例**（Mutex），重复启动会提示。
 
 局域网服务**默认关闭**，开启时建议设置密码，并仅在可信的「专用」网络下使用。
@@ -227,10 +263,10 @@ Core       →  仅 .NET BCL
 dotnet test -c Debug
 ```
 
-四套 xunit 测试，共 **406 个用例**（Core 276 / WebServer 65 / Imaging 14 / UI 51），可在无 UI、无网络的 CI 环境通过：
+四套 xunit 测试，共 **411 个用例**（Core 277 / WebServer 69 / Imaging 14 / UI 51），可在无 UI、无网络的 CI 环境通过：
 
 - `Pixbian.Core.Tests`：`PathGuard`、媒体文件分类器、索引服务、查询构建、分类规则引擎、SQLite 仓储、元数据回填、缩略图磁盘缓存、日志脱敏；用户数据备份（往返一致 / 重复导入幂等 / 路径重映射与目录边界 / 坏文件与超限文件拒绝 / 导出不含凭据）、备份文件名规则（构造与反解）、OneDrive 同步（周期判定 / 成对落盘 / 成组清理 / 拒绝相对路径）与整库快照（导出 / 还原 / 拒绝非法快照）
-- `Pixbian.WebServer.Tests`：鉴权与限流、HTTP 解析、路由与 Range、连接治理与安全防护
+- `Pixbian.WebServer.Tests`：鉴权与限流、HTTP 解析、路由与 Range、连接治理与安全防护、内嵌静态资源与 Content-Type
 - `Pixbian.Imaging.Tests`：图像编辑服务
 - `Pixbian.UI.Tests`：缩略图调度器、等高视图选择服务、图库与条目视图模型（含分页、删除链路与缩略图四态状态机）
 

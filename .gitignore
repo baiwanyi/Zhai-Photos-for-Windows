@@ -6,6 +6,12 @@
 artifacts/
 publish/
 
+## 前端工具链依赖（构建产物 Web/dist 必须入库，供无 Node 环境的 dotnet build 使用）
+node_modules/
+
+## 本地预览素材（个人照片/视频，严禁提交；缺失时预览服务回落到合成数据）
+src/Pixbian.WebServer/Web/src/images/
+
 ## Visual Studio / Rider 用户态文件
 .vs/
 .idea/

@@ -24,6 +24,9 @@
 - `StaticResource` 引用不存在资源启动即崩；业务画刷一律 `ThemeResource`；**元素级 `Resources` 禁止放 `{ThemeResource}`**（布局 pass 内 realize 会 fail-fast）→ 配色覆盖放**页面级 ThemeDictionaries**。
 - **ContentDialog**：① Content 不可用仍挂视觉树的元素（双父级抛「already the child of another element」，App 层吞异常表现为「点击无效」）；② 复用前须 `Content = null`；③ 弹层主题不跟随 root → `RequestedTheme = ActualTheme`；④ XAML 里 Collapsed 的 Content 须手动置 Visible；⑤ 跨页共享样式放 App.xaml 级。
 - `x:Bind` TwoWay 绑 `Selector.SelectedValue` + 值类型 VM 属性是雷（置 null → 回写拆箱 NRE）→ OneWay + SelectionChanged 手动回写。
+- **`Window` 不是 `FrameworkElement`**：XAML 里 `x:Bind` 只要带 `Converter`（`{StaticResource XxxConverter}`），生成的 `SetConverterLookupRoot(this)` 报 CS1503（Window→FrameworkElement 无法转换）。→ Window 根上需要转换或条件显隐的控件一律在代码后置用字段直接写（`banner.Visibility = ...`），XAML 不做该类绑定。
+- **`Connect(connectionId, target)` 的 `InvalidCastException`（`IInspectable` → 某控件）**：启动即崩、进程存活但无窗口。实测在「XAML 新增元素 / 新增 `x:Name` / 新增事件连接点」后出现，**删 `obj` 与 `bin` 从零构建仍复现**，根因未定位（疑似 XamlCompiler 双 pass 的 XBF 与 `*.g.cs` 连接点不一致）。可靠规避：**新增 UI 一律用代码构建**（`new InfoBar(...)` / `new StackPanel(...)` + `Children.Add`），XAML 只保留既有结构；确需改 XAML 时，改后删 `obj`、`bin` 重建并启动自检。
+- 另有一条已实测的构建现象（与上面的崩溃是否同一成因未证实）：`bin\...\Pixbian.pri` 在增量构建中可能不更新——改一行 XAML 注释后构建，其 LastWriteTime 与 SHA256 均不变，只有 `-t:Rebuild` 或删除 pri 后才变化；pri 内的 XBF 是压缩存储，用字符串搜索判断 pri 是否含新元素**不可靠**。
 - **无堆栈崩溃（0xc000027b）定位**：`Start-Process` + `Get-Process` 判存活（15s）+ 最后探针，每轮 ≤1 分钟消融实验；或 `git stash` 跑 HEAD 对照 + 逐块回退二分；构建后等 30s 再启动。已知诱因：模板元素挂 `PointerEntered/Exited`、模板内 x:Bind 到悬停派生属性、运行期改元素 `Visibility`。
 - `SoftwareBitmapSource` 实测不可用（UI 亲和 → fail-fast）；`BitmapImage` 是唯一稳定显示管线。
 - unpackaged：Win11 圆角只能靠 `MicaBackdrop`；WinUI 资源按 `AppContext.BaseDirectory` 磁盘路径加载（实测 `Pixbian.pri` 同时也索引了 `Assets\*.png`，形如 `ms-resource://Pixbian/Files/Assets/...`）。
