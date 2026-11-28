@@ -11,6 +11,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
+using Pixbian.Core.Utilities;
 
 namespace Pixbian.Data.Repositories;
 
@@ -123,9 +124,7 @@ public sealed class SqliteMusicTrackRepository : IMusicTrackRepository
         AddedUtc = ParseUtc(reader.GetString(4))
     };
 
-    private static string FormatUtc(DateTimeOffset value) =>
-        value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    private static string FormatUtc(DateTimeOffset value) => IsoUtc.Format(value);
 
-    private static DateTimeOffset ParseUtc(string value) =>
-        DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+    private static DateTimeOffset ParseUtc(string value) => IsoUtc.Parse(value);
 }

@@ -454,7 +454,10 @@ public partial class App : Application
         services.AddSingleton<ICategoryRuleRepository>(_ => new SqliteCategoryRuleRepository(connectionString));
         services.AddSingleton<IMusicTrackRepository>(_ => new SqliteMusicTrackRepository(connectionString));
         services.AddSingleton<IFavoriteGroupRepository>(_ => new SqliteFavoriteGroupRepository(connectionString));
-        services.AddSingleton<IUserDataBackupService>(_ => new SqliteUserDataBackupService(connectionString));
+        services.AddSingleton<IAppVersionProvider, AppVersionProvider>();
+        services.AddSingleton<IUserDataBackupService>(sp => new SqliteUserDataBackupService(
+            connectionString,
+            sp.GetRequiredService<IAppVersionProvider>()));
         services.AddSingleton<IOneDriveBackupSyncService>(sp => new OneDriveBackupSyncService(
             sp.GetRequiredService<IUserDataBackupService>(),
             sp.GetRequiredService<IDatabaseSnapshotService>()));

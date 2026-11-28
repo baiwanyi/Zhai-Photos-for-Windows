@@ -12,7 +12,7 @@ using System.Globalization;
 using System.IO;
 using MetadataExtractor;
 using MetadataExtractor.Formats.Exif;
-using Pixbian.Imaging.Models;
+using Pixbian.Core.Models;
 
 // GetString / GetRational / GetInt32 是 MetadataExtractor 命名空间下的扩展方法，必须引入该命名空间；
 // 但同时 MetadataExtractor.Directory 与 System.IO.Directory 同名，故本文件中一律使用别名避免歧义。

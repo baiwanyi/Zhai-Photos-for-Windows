@@ -23,7 +23,6 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Pixbian.Core.Models;
 using Pixbian.Core.Utilities;
-using Pixbian.Imaging.Models;
 using Pixbian.Imaging.Services;
 using Pixbian.Services;
 using Windows.Storage;
@@ -473,13 +472,8 @@ public sealed partial class ImageViewerViewModel : ObservableObject
     }
 
     /// <summary>把 EXIF 方向标记换算为顺时针旋转角度，使照片以正确朝向显示。</summary>
-    private static int ExifOrientationToDegrees(int orientation) => orientation switch
-    {
-        3 => 180,
-        6 => 90,
-        8 => 270,
-        _ => 0
-    };
+    private static int ExifOrientationToDegrees(int orientation) =>
+        ExifOrientation.ToClockwiseDegrees(orientation);
 
     private void NotifyPositionChanged()
     {

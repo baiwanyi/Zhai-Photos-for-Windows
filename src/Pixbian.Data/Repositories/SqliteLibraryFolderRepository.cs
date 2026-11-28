@@ -170,9 +170,7 @@ public sealed class SqliteLibraryFolderRepository : ILibraryFolderRepository
         LastScanUtc = reader.IsDBNull(5) ? null : ParseUtc(reader.GetString(5))
     };
 
-    private static string FormatUtc(DateTimeOffset value) =>
-        value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    private static string FormatUtc(DateTimeOffset value) => IsoUtc.Format(value);
 
-    private static DateTimeOffset ParseUtc(string value) =>
-        DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+    private static DateTimeOffset ParseUtc(string value) => IsoUtc.Parse(value);
 }

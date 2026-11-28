@@ -14,6 +14,7 @@ using Microsoft.Data.Sqlite;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
 using Pixbian.Core.Utilities;
+using Pixbian.Data.Sqlite;
 
 namespace Pixbian.Data.Repositories;
 
@@ -202,7 +203,7 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         foreach (var chunk in paths.Chunk(MaxItemsPerBatch))
         {
             // 参数名由序号生成，不含外部数据；实际值全部通过参数绑定传入。
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             // 先按路径反查主键清分组关联：外键级联依赖连接级的 PRAGMA foreign_keys，
             // 显式删除不依赖该开关，与级联构成双保险。
@@ -211,22 +212,14 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
             linkCommand.CommandText =
                 $"DELETE FROM favorite_group_items WHERE media_id IN "
                 + $"(SELECT id FROM media_items WHERE path IN ({names}));";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                linkCommand.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(linkCommand.Parameters, chunk);
 
             await linkCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = $"DELETE FROM media_items WHERE path IN ({names});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -393,17 +386,13 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         foreach (var chunk in ids.Chunk(MaxItemsPerBatch))
         {
             // 参数名由序号生成，不含外部数据；实际值全部通过参数绑定传入。
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = $"UPDATE media_items SET is_favorite = @value WHERE id IN ({names});";
             command.Parameters.AddWithValue("@value", isFavorite ? 1 : 0);
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -433,29 +422,21 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         foreach (var chunk in ids.Chunk(MaxItemsPerBatch))
         {
             // 参数名由序号生成，不含外部数据；实际值全部通过参数绑定传入。
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             // 先清分组关联再删条目：外键级联依赖连接级的 PRAGMA foreign_keys，
             // 显式删除不依赖该开关，与级联构成双保险，避免残留行让分组查询冒出幽灵条目。
             using var linkCommand = connection.CreateCommand();
             linkCommand.Transaction = transaction;
             linkCommand.CommandText = $"DELETE FROM favorite_group_items WHERE media_id IN ({names});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                linkCommand.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(linkCommand.Parameters, chunk);
 
             await linkCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = $"DELETE FROM media_items WHERE id IN ({names});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -484,8 +465,7 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         RandomRank = reader.IsDBNull(16) ? null : reader.GetInt64(16)
     };
 
-    private static DateTimeOffset ParseUtc(string value) =>
-        DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+    private static DateTimeOffset ParseUtc(string value) => IsoUtc.Parse(value);
 
     /// <inheritdoc />
     public async Task<int> CountAsync(
@@ -708,8 +688,7 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         return (normalized, prefix);
     }
 
-    private static string FormatUtc(DateTimeOffset value) =>
-        value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    private static string FormatUtc(DateTimeOffset value) => IsoUtc.Format(value);
 
     /// <summary>按排序键解析键集游标的比较列与绑定值；随机排序不支持键集分页。</summary>
     /// <param name="query">查询（提供排序键）。</param>

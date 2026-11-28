@@ -203,11 +203,8 @@ public sealed class JsonSettingsService : ISettingsService, IDisposable
 
         try
         {
-            var temporaryPath = _settingsPath + ".tmp";
-            await File.WriteAllTextAsync(temporaryPath, json, cancellationToken)
+            await AtomicFileWriter.WriteAllTextAsync(_settingsPath, json, cancellationToken)
                 .ConfigureAwait(false);
-
-            File.Move(temporaryPath, _settingsPath, overwrite: true);
             _current = normalized;
         }
         finally
@@ -220,117 +217,5 @@ public sealed class JsonSettingsService : ISettingsService, IDisposable
     public void Dispose() => _gate.Dispose();
 
     /// <summary>修正越界的设置值，避免损坏的设置文件把界面带进非法状态。</summary>
-    private static AppSettings Normalize(AppSettings settings)
-    {
-        var viewMode = Enum.IsDefined(settings.ViewMode)
-            ? settings.ViewMode
-            : GalleryViewMode.Justified;
-
-        var thumbnailSize = ThumbnailSizes.Presets.Contains(settings.ThumbnailSize)
-            ? settings.ThumbnailSize
-            : ThumbnailSizes.Default;
-
-        var interval = Math.Clamp(settings.SlideShowIntervalSeconds, 1, 3600);
-
-        // 片段档位只允许预设值：损坏配置里的 0/负数会产生零长/负长片段，
-        // 超大值则让片段远超 120 秒上限。
-        var clipPreset = ClipRangePlanner.PresetOptions.Contains(settings.SlideShowClipPresetSeconds)
-            ? settings.SlideShowClipPresetSeconds
-            : 60;
-
-        var transition = Enum.IsDefined(settings.SlideShowTransition)
-            ? settings.SlideShowTransition
-            : SlideShowTransitionMode.Slide;
-
-        var order = Enum.IsDefined(settings.SlideShowOrder)
-            ? settings.SlideShowOrder
-            : SlideShowPlayOrder.List;
-
-        var wheelMode = Enum.IsDefined(settings.ViewerWheelMode)
-            ? settings.ViewerWheelMode
-            : ViewerWheelMode.Zoom;
-
-        var initialZoom = Enum.IsDefined(settings.ViewerInitialZoom)
-            ? settings.ViewerInitialZoom
-            : ViewerInitialZoom.FitToWindow;
-
-        var musicPaths = NormalizeMusicPaths(settings.MusicLibraryPaths);
-
-        var syncFrequency = Enum.IsDefined(settings.BackupSyncFrequency)
-            ? settings.BackupSyncFrequency
-            : BackupSyncFrequency.Manual;
-
-        return settings with
-        {
-            ViewMode = viewMode,
-            ThumbnailSize = thumbnailSize,
-            SlideShowIntervalSeconds = interval,
-            SlideShowClipPresetSeconds = clipPreset,
-            SlideShowOrder = order,
-            SlideShowTransition = transition,
-            ViewerWheelMode = wheelMode,
-            ViewerInitialZoom = initialZoom,
-            MusicLibraryPaths = musicPaths,
-            BackupSyncFrequency = syncFrequency,
-            BackupSyncFolder = NormalizeSyncFolder(settings.BackupSyncFolder)
-        };
-    }
-
-    /// <summary>规范化音乐库目录：丢弃空白与非法项、转绝对路径、去掉结尾分隔符并按大小写无关去重。</summary>
-    /// <param name="paths">原始目录集合；为 null 或空时返回空集合。</param>
-    /// <returns>规范化后的目录集合。</returns>
-    /// <remarks>
-    /// 个别坏目录只丢弃自身，不整体失败：设置文件里一个失效路径不应让全部偏好降级为默认值。
-    /// 结尾分隔符在此去掉而非保留——与 PathGuard.NormalizeDirectory 的「根目录带分隔符」约定不同，
-    /// 这些路径只用于展示与递归枚举，保留分隔符会让界面显示与用户选择的形态不一致。
-    /// </remarks>
-    /// <summary>规范化备份同步目录：只接受绝对路径，其余一律清空（回落 OneDrive 自动探测）。</summary>
-    /// <param name="folder">用户配置的目录。</param>
-    /// <remarks>相对路径会被解析到进程当前目录（通常是安装目录），属静默误写，故直接丢弃。</remarks>
-    private static string? NormalizeSyncFolder(string? folder) =>
-        !string.IsNullOrWhiteSpace(folder) && Path.IsPathFullyQualified(folder) ? folder : null;
-
-    /// <summary>规范化音乐库目录：丢弃空白与非法项、转绝对路径、去掉结尾分隔符并按大小写无关去重。</summary>
-    /// <param name="paths">原始目录集合；为 null 或空时返回空集合。</param>
-    /// <returns>规范化后的目录集合。</returns>
-    private static List<string> NormalizeMusicPaths(IReadOnlyList<string>? paths)
-    {
-        if (paths is null || paths.Count == 0)
-        {
-            return [];
-        }
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var normalized = new List<string>(paths.Count);
-
-        foreach (var path in paths)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                continue;
-            }
-
-            string fullPath;
-
-            try
-            {
-                fullPath = Path.GetFullPath(path);
-            }
-            catch (Exception ex) when (ex is ArgumentException
-                                          or NotSupportedException
-                                          or PathTooLongException)
-            {
-                continue;
-            }
-
-            var trimmed = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-            if (seen.Add(trimmed))
-            {
-                normalized.Add(trimmed);
-            }
-        }
-
-        return normalized;
-    }
+    private static AppSettings Normalize(AppSettings settings) => SettingsNormalizer.Normalize(settings);
 }

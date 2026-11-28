@@ -12,6 +12,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pixbian.Core.Abstractions;
+using Pixbian.Core.Utilities;
 
 namespace Pixbian.Data.Backup;
 
@@ -55,7 +56,7 @@ public sealed class SqliteDatabaseSnapshotService : IDatabaseSnapshotService
 
         // VACUUM INTO 要求目标文件不存在，故先写临时文件再原子替换（已存在的旧快照随之被覆盖）。
         var temporaryPath = destinationPath + ".tmp";
-        TryDelete(temporaryPath);
+        AtomicFileWriter.TryDelete(temporaryPath);
 
         try
         {
@@ -77,7 +78,7 @@ public sealed class SqliteDatabaseSnapshotService : IDatabaseSnapshotService
         }
         catch
         {
-            TryDelete(temporaryPath);
+            AtomicFileWriter.TryDelete(temporaryPath);
             throw;
         }
     }
@@ -104,8 +105,8 @@ public sealed class SqliteDatabaseSnapshotService : IDatabaseSnapshotService
 
         // 旧库的 WAL 与共享内存必须一并清理：它们是旧库的事务日志，
         // 留着会让新库读到旧库未提交的数据，属于最隐蔽的一类数据错乱。
-        TryDelete(_databasePath + "-wal");
-        TryDelete(_databasePath + "-shm");
+        AtomicFileWriter.TryDelete(_databasePath + "-wal");
+        AtomicFileWriter.TryDelete(_databasePath + "-shm");
 
         File.Copy(snapshotPath, _databasePath, overwrite: true);
 
@@ -207,18 +208,4 @@ public sealed class SqliteDatabaseSnapshotService : IDatabaseSnapshotService
         }
     }
 
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 删除失败只会留下一个附属文件，不改变主流程结果。
-        }
-    }
 }

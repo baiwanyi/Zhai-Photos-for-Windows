@@ -21,6 +21,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
+using Pixbian.Core.Utilities;
 using Pixbian.Data.Sqlite;
 
 namespace Pixbian.Data.Backup;
@@ -45,16 +46,29 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
 
     private readonly string _connectionString;
     private readonly TimeProvider _timeProvider;
+    private readonly IAppVersionProvider _versionProvider;
 
     /// <summary>初始化备份服务。</summary>
     /// <param name="connectionString">数据库连接字符串。</param>
+    /// <param name="versionProvider">应用版本提供器；为空时回落到入口程序集版本。</param>
     /// <param name="timeProvider">时间提供器；为空时使用系统时间。</param>
-    public SqliteUserDataBackupService(string connectionString, TimeProvider? timeProvider = null)
+    public SqliteUserDataBackupService(
+        string connectionString,
+        IAppVersionProvider? versionProvider = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
         _connectionString = connectionString;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _versionProvider = versionProvider
+            ?? new EntryAssemblyAppVersionProvider();
+    }
+
+    /// <summary>回落到入口程序集版本号的默认实现，供未显式注入版本提供器的调用方使用。</summary>
+    private sealed class EntryAssemblyAppVersionProvider : IAppVersionProvider
+    {
+        public string Version => Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? string.Empty;
     }
 
     /// <inheritdoc />
@@ -87,7 +101,7 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
 
         var document = new UserDataBackupDocument
         {
-            AppVersion = ResolveAppVersion(),
+            AppVersion = _versionProvider.Version,
             SchemaVersion = SchemaMigrations.CurrentVersion,
             ExportedUtc = _timeProvider.GetUtcNow(),
             Counts = counts,
@@ -101,20 +115,8 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
         };
 
         var json = JsonSerializer.Serialize(document, SerializerOptions);
-        var temporaryPath = destinationPath + ".tmp";
-
-        try
-        {
-            await File.WriteAllTextAsync(temporaryPath, json, Utf8WithoutBom, cancellationToken)
-                .ConfigureAwait(false);
-            File.Move(temporaryPath, destinationPath, overwrite: true);
-        }
-        catch
-        {
-            // 失败或取消时不留半截临时文件；目标文件本身尚未被触碰。
-            TryDelete(temporaryPath);
-            throw;
-        }
+        await AtomicFileWriter.WriteAllTextAsync(destinationPath, json, Utf8WithoutBom, cancellationToken)
+            .ConfigureAwait(false);
 
         return counts;
     }
@@ -147,7 +149,7 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
                 cancellationToken)
             .ConfigureAwait(false);
 
-        var nowUtc = _timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
+        var nowUtc = IsoUtc.Format(_timeProvider.GetUtcNow());
 
         var (categoryIds, added, updated) = await MergeCategoriesAsync(
                 connection, transaction, document.Categories, cancellationToken)
@@ -313,12 +315,8 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText =
-                $"SELECT id, path FROM media_items WHERE path COLLATE NOCASE IN ({BuildParameterList(chunk.Length)});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+                $"SELECT id, path FROM media_items WHERE path COLLATE NOCASE IN ({SqliteInClause.Build(chunk.Length)});";
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -354,29 +352,10 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
     {
         foreach (var mapping in mappings)
         {
-            if (string.IsNullOrWhiteSpace(mapping.From) || string.IsNullOrWhiteSpace(mapping.To)
-                || !path.StartsWith(mapping.From, StringComparison.OrdinalIgnoreCase))
+            if (PathPrefixRules.MapWithBoundary(path, mapping.From, mapping.To) is { } mapped)
             {
-                continue;
+                return mapped;
             }
-
-            var fromEndsWithSeparator = mapping.From.EndsWith(Path.DirectorySeparatorChar)
-                || mapping.From.EndsWith(Path.AltDirectorySeparatorChar);
-            var boundary = path.Length == mapping.From.Length ? '\0' : path[mapping.From.Length];
-
-            if (!fromEndsWithSeparator && boundary is not ('\\' or '/') && boundary != '\0')
-            {
-                continue;
-            }
-
-            var prefix = mapping.To.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var suffix = path.AsSpan(mapping.From.Length);
-
-            // From 自带分隔符时，剩余部分从分隔符之后开始（如 "D:\Lib\" + "a.jpg"），
-            // 拼接必须补回一个分隔符，否则会得到 "E:\Mediaa.jpg" 导致路径全部失配。
-            return fromEndsWithSeparator
-                ? string.Concat(prefix, Path.DirectorySeparatorChar.ToString(), suffix)
-                : string.Concat(prefix, suffix);
         }
 
         return path;
@@ -583,7 +562,7 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
                     insert.Parameters.AddWithValue(
                         "@created_utc",
                         group.CreatedUtc is { } created
-                            ? created.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+                            ? IsoUtc.Format(created)
                             : nowUtc);
 
                     var inserted = await insert.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -606,16 +585,12 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
 
             foreach (var chunk in memberIds.Chunk(MaxParametersPerStatement))
             {
-                var parameters = BuildParameterList(chunk.Length);
+                var parameters = SqliteInClause.Build(chunk.Length);
 
                 using var favorite = connection.CreateCommand();
                 favorite.Transaction = transaction;
                 favorite.CommandText = $"UPDATE media_items SET is_favorite = 1 WHERE id IN ({parameters});";
-
-                for (var i = 0; i < chunk.Length; i++)
-                {
-                    favorite.Parameters.AddWithValue($"@p{i}", chunk[i]);
-                }
+                SqliteInClause.Bind(favorite.Parameters, chunk);
 
                 await favorite.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
@@ -626,11 +601,7 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
                     + $"SELECT id, @group_id, @added_utc FROM media_items WHERE id IN ({parameters});";
                 member.Parameters.AddWithValue("@group_id", groupId);
                 member.Parameters.AddWithValue("@added_utc", nowUtc);
-
-                for (var i = 0; i < chunk.Length; i++)
-                {
-                    member.Parameters.AddWithValue($"@p{i}", chunk[i]);
-                }
+                SqliteInClause.Bind(member.Parameters, chunk);
 
                 await member.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -666,12 +637,8 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText =
-                $"UPDATE media_items SET is_favorite = 1 WHERE id IN ({BuildParameterList(chunk.Length)});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+                $"UPDATE media_items SET is_favorite = 1 WHERE id IN ({SqliteInClause.Build(chunk.Length)});";
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -753,70 +720,46 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
         }
     }
 
-    private static async Task<IReadOnlyList<BackupFavorite>> ReadFavoritesAsync(
+    private static Task<IReadOnlyList<BackupFavorite>> ReadFavoritesAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT path, rating FROM media_items WHERE is_favorite = 1 ORDER BY path;";
-
-        var favorites = new List<BackupFavorite>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            favorites.Add(new BackupFavorite
+        CancellationToken cancellationToken) =>
+        SqliteRowMapper.ReadAllAsync(
+            connection,
+            "SELECT path, rating FROM media_items WHERE is_favorite = 1 ORDER BY path;",
+            reader => new BackupFavorite
             {
                 Path = reader.GetString(0),
                 Rating = reader.GetInt32(1)
-            });
-        }
+            },
+            cancellationToken);
 
-        return favorites;
-    }
-
-    private static async Task<IReadOnlyList<BackupCategory>> ReadCategoriesAsync(
+    private static Task<IReadOnlyList<BackupCategory>> ReadCategoriesAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT name, color, sort_order, is_enabled FROM categories ORDER BY sort_order, name;";
-
-        var categories = new List<BackupCategory>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            categories.Add(new BackupCategory
+        CancellationToken cancellationToken) =>
+        SqliteRowMapper.ReadAllAsync(
+            connection,
+            "SELECT name, color, sort_order, is_enabled FROM categories ORDER BY sort_order, name;",
+            reader => new BackupCategory
             {
                 Name = reader.GetString(0),
                 Color = reader.IsDBNull(1) ? null : reader.GetString(1),
                 SortOrder = reader.GetInt32(2),
                 IsEnabled = reader.GetInt32(3) != 0
-            });
-        }
+            },
+            cancellationToken);
 
-        return categories;
-    }
-
-    private static async Task<IReadOnlyList<BackupRule>> ReadRulesAsync(
+    private static Task<IReadOnlyList<BackupRule>> ReadRulesAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
+        CancellationToken cancellationToken) =>
+        SqliteRowMapper.ReadAllAsync(
+            connection,
+            """
             SELECT r.name, r.pattern, c.name, r.target, r.is_enabled, r.priority, r.is_case_sensitive
               FROM category_rules AS r
               INNER JOIN categories AS c ON c.id = r.category_id
              ORDER BY r.priority DESC, r.name;
-            """;
-
-        var rules = new List<BackupRule>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            rules.Add(new BackupRule
+            """,
+            reader => new BackupRule
             {
                 Name = reader.GetString(0),
                 Pattern = reader.GetString(1),
@@ -825,16 +768,14 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
                 IsEnabled = reader.GetInt32(4) != 0,
                 Priority = reader.GetInt32(5),
                 IsCaseSensitive = reader.GetInt32(6) != 0
-            });
-        }
-
-        return rules;
-    }
+            },
+            cancellationToken);
 
     private static async Task<IReadOnlyList<BackupGroup>> ReadGroupsAsync(
         SqliteConnection connection,
         CancellationToken cancellationToken)
     {
+        // 先聚合成员关系，再映射分组：每条分组的 Items 从内存字典取，避免逐行子查询。
         var members = new Dictionary<long, List<string>>();
 
         using (var memberCommand = connection.CreateCommand())
@@ -862,105 +803,59 @@ public sealed class SqliteUserDataBackupService : IUserDataBackupService
             }
         }
 
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT id, name, sort_order, created_utc FROM favorite_groups ORDER BY sort_order, name;";
-
-        var groups = new List<BackupGroup>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var id = reader.GetInt64(0);
-
-            groups.Add(new BackupGroup
+        return await SqliteRowMapper.ReadAllAsync(
+            connection,
+            "SELECT id, name, sort_order, created_utc FROM favorite_groups ORDER BY sort_order, name;",
+            reader =>
             {
-                Name = reader.GetString(1),
-                SortOrder = reader.GetInt32(2),
-                CreatedUtc = reader.IsDBNull(3)
-                    ? null
-                    : DateTimeOffset.Parse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-                Items = members.TryGetValue(id, out var list) ? list : []
-            });
-        }
+                var id = reader.GetInt64(0);
 
-        return groups;
+                return new BackupGroup
+                {
+                    Name = reader.GetString(1),
+                    SortOrder = reader.GetInt32(2),
+                    CreatedUtc = reader.IsDBNull(3) ? null : IsoUtc.Parse(reader.GetString(3)),
+                    Items = members.TryGetValue(id, out var list) ? list : []
+                };
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<IReadOnlyList<BackupItemCategory>> ReadItemCategoriesAsync(
+    private static Task<IReadOnlyList<BackupItemCategory>> ReadItemCategoriesAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = """
+        CancellationToken cancellationToken) =>
+        SqliteRowMapper.ReadAllAsync(
+            connection,
+            """
             SELECT m.path, c.name
               FROM media_items AS m
               INNER JOIN categories AS c ON c.id = m.category_id
              ORDER BY m.path;
-            """;
-
-        var items = new List<BackupItemCategory>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            items.Add(new BackupItemCategory
+            """,
+            reader => new BackupItemCategory
             {
                 Path = reader.GetString(0),
                 Category = reader.GetString(1)
-            });
-        }
+            },
+            cancellationToken);
 
-        return items;
-    }
-
-    private static async Task<IReadOnlyList<BackupLibraryFolder>> ReadLibraryFoldersAsync(
+    private static Task<IReadOnlyList<BackupLibraryFolder>> ReadLibraryFoldersAsync(
         SqliteConnection connection,
-        CancellationToken cancellationToken)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT path, display_name, is_enabled FROM library_folders ORDER BY path;";
-
-        var folders = new List<BackupLibraryFolder>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            folders.Add(new BackupLibraryFolder
+        CancellationToken cancellationToken) =>
+        SqliteRowMapper.ReadAllAsync(
+            connection,
+            "SELECT path, display_name, is_enabled FROM library_folders ORDER BY path;",
+            reader => new BackupLibraryFolder
             {
                 Path = reader.GetString(0),
                 DisplayName = reader.GetString(1),
                 IsEnabled = reader.GetInt32(2) != 0
-            });
-        }
-
-        return folders;
-    }
+            },
+            cancellationToken);
 
     /// <summary>规则业务键：名称 + 正则 + 匹配目标（大小写不敏感）。</summary>
     private static string BuildRuleKey(string name, string pattern, int target) =>
         $"{name}\u0000{pattern}\u0000{target}";
-
-    /// <summary>生成 @p0, @p1, … 形式的参数名列表（参数名由序号生成，不含外部数据）。</summary>
-    private static string BuildParameterList(int count) =>
-        string.Join(", ", Enumerable.Range(0, count).Select(index => $"@p{index}"));
-
-    private static string ResolveAppVersion() =>
-        Assembly.GetEntryAssembly()?.GetName().Version?.ToString() ?? string.Empty;
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 清理失败只影响磁盘上的一份临时文件，不改变导出结果。
-        }
-    }
 
     /// <summary>路径解析结果：原始路径 → 条目主键，以及未匹配清单。</summary>
     private sealed record ResolvedMediaIds(

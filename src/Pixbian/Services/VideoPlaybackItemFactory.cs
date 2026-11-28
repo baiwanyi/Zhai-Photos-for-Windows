@@ -12,7 +12,7 @@
 
 using System.IO;
 using FFmpegInteropX;
-using Pixbian.Media.Models;
+using Pixbian.Core.Models;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage;

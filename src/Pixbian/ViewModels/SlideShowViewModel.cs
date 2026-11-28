@@ -29,8 +29,8 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using Pixbian.Core.Models;
 using Pixbian.Core.Services;
+using Pixbian.Core.Utilities;
 using Pixbian.Imaging.Services;
-using Pixbian.Media.Models;
 using Pixbian.Media.Services;
 using Pixbian.Services;
 using Windows.Media.Playback;
@@ -579,13 +579,9 @@ public sealed partial class SlideShowViewModel : ObservableObject, IDisposable
         {
             var metadata = await _metadataReader.ReadAsync(item.Path);
 
-            return metadata?.Orientation switch
-            {
-                3 => 180,
-                6 => 90,
-                8 => 270,
-                _ => 0
-            };
+            return metadata?.Orientation is { } orientation
+                ? ExifOrientation.ToClockwiseDegrees(orientation)
+                : 0;
         }
         catch (Exception)
         {

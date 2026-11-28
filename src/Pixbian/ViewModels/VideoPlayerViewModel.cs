@@ -18,7 +18,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using Pixbian.Core.Models;
-using Pixbian.Media.Models;
 using Pixbian.Media.Services;
 using Pixbian.Services;
 using Windows.Media.Playback;

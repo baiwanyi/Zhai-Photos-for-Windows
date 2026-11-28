@@ -18,6 +18,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Pixbian.Services;
 using Pixbian.ViewModels;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -331,18 +332,7 @@ public sealed partial class GalleryPage
             Content = input,
         };
 
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            // 对话框被外部关闭（如应用退出）时 ShowAsync 会取消，属预期行为，不应视为崩溃。
-            return;
-        }
-
-        if (result is not ContentDialogResult.Primary)
+        if (await DialogService.ShowAsync(dialog) is not true)
         {
             return;
         }
@@ -399,18 +389,7 @@ public sealed partial class GalleryPage
                 + "若文件之后恢复可用，下一次刷新库时会重新加入。",
         };
 
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            // 对话框被外部关闭（如应用退出）时 ShowAsync 会取消，属预期行为，不应视为崩溃。
-            return;
-        }
-
-        if (result is not ContentDialogResult.Primary)
+        if (await DialogService.ShowAsync(dialog) is not true)
         {
             return;
         }
@@ -437,13 +416,6 @@ public sealed partial class GalleryPage
             Content = message,
         };
 
-        try
-        {
-            await dialog.ShowAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            // 对话框被外部关闭（如应用退出）时 ShowAsync 会取消，属预期行为，不应视为崩溃。
-        }
+        await DialogService.ShowAsync(dialog);
     }
 }

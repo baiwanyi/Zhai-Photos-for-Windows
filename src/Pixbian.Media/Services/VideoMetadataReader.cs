@@ -13,7 +13,7 @@
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using Pixbian.Media.Models;
+using Pixbian.Core.Models;
 
 namespace Pixbian.Media.Services;
 
@@ -50,54 +50,10 @@ public sealed class VideoMetadataReader : IVideoMetadataReader
                 return null;
             }
 
-            string? videoCodec = null;
-            string? audioCodec = null;
-            double? frameRate = null;
-            int? channels = null;
-            int? sampleRate = null;
+            var encoding = await VideoEncodingInfoReader.ReadAsync(file, cancellationToken)
+                .ConfigureAwait(false);
 
-            // MediaClip 可解析编码属性，但并非所有容器都支持，失败时降级为仅基础属性。
-            // MediaClip 是 WinRT 对象，由运行时负责回收，不存在可显式调用的 Dispose。
-            try
-            {
-                var clip = await Windows.Media.Editing.MediaClip.CreateFromFileAsync(file);
-
-                var videoEncoding = clip.GetVideoEncodingProperties();
-                videoCodec = NormalizeCodec(videoEncoding.Subtype);
-                frameRate = ParseFrameRate(videoEncoding.FrameRate);
-
-                // MediaClip 本身不提供音频编码属性，需经首个内嵌音轨获取。
-                if (clip.EmbeddedAudioTracks.Count > 0)
-                {
-                    var audioEncoding = clip.EmbeddedAudioTracks[0].GetAudioEncodingProperties();
-                    audioCodec = NormalizeCodec(audioEncoding.Subtype);
-                    channels = (int)audioEncoding.ChannelCount;
-                    sampleRate = audioEncoding.SampleRate > 0 ? (int)audioEncoding.SampleRate : null;
-                }
-            }
-            catch (Exception ex) when (ex is NotSupportedException
-                                          or InvalidOperationException
-                                          or IOException
-                                          or ArgumentException
-                                          or COMException)
-            {
-                // 编码信息不可用时保留基础属性，不整体失败。
-                // Media Foundation 对损坏/不支持的容器抛 COMException，必须在此降级。
-            }
-
-            return new VideoMetadata
-            {
-                Duration = properties.Duration > TimeSpan.Zero ? properties.Duration : null,
-                Width = properties.Width > 0 ? (int)properties.Width : null,
-                Height = properties.Height > 0 ? (int)properties.Height : null,
-                VideoCodec = videoCodec,
-                AudioCodec = audioCodec,
-                Bitrate = properties.Bitrate > 0 ? properties.Bitrate : null,
-                FrameRate = frameRate,
-                AudioChannels = channels,
-                AudioSampleRate = sampleRate,
-                ContainerFormat = NormalizeCodec(Path.GetExtension(path).TrimStart('.'))
-            };
+            return VideoPropertiesMapper.Map(properties, encoding, path);
         }
         catch (Exception ex) when (ex is FileNotFoundException
                                       or UnauthorizedAccessException
@@ -111,34 +67,4 @@ public sealed class VideoMetadataReader : IVideoMetadataReader
         }
     }
 
-    /// <summary>把编码子类型标记规范化为小写名称；无法识别时原样返回。</summary>
-    private static string? NormalizeCodec(string? subtype)
-    {
-        if (string.IsNullOrWhiteSpace(subtype))
-        {
-            return null;
-        }
-
-        var trimmed = subtype.Trim();
-
-        // 部分容器返回的是 GUID 形式，无法直接展示，直接判定为未知。
-        if (trimmed.StartsWith('{'))
-        {
-            return null;
-        }
-
-        return trimmed.ToLowerInvariant();
-    }
-
-    /// <summary>解析帧率；分子或分母为 0 时表示不可用。</summary>
-    private static double? ParseFrameRate(Windows.Media.MediaProperties.MediaRatio frameRate)
-    {
-        if (frameRate.Denominator == 0)
-        {
-            return null;
-        }
-
-        var value = (double)frameRate.Numerator / frameRate.Denominator;
-        return value > 0 ? value : null;
-    }
 }

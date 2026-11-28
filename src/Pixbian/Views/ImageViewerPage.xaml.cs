@@ -483,19 +483,15 @@ public sealed partial class ImageViewerPage : Page
     private void ZoomAt(double targetZoom, Point anchor)
     {
         var oldZoom = ViewModel.Zoom;
+        var current = new ViewportPan(PanTransform.X, PanTransform.Y);
+        var viewport = new Size(ImageHost.ActualWidth, ImageHost.ActualHeight);
+
         ViewModel.SetZoom(targetZoom);
-        var k = ViewModel.Zoom / oldZoom;
 
-        if (Math.Abs(k - 1) < 0.0001)
-        {
-            return;
-        }
-
-        var centerX = ImageHost.ActualWidth / 2;
-        var centerY = ImageHost.ActualHeight / 2;
-
-        PanTransform.X = (k * PanTransform.X) + ((1 - k) * (anchor.X - centerX));
-        PanTransform.Y = (k * PanTransform.Y) + ((1 - k) * (anchor.Y - centerY));
+        // 以 SetZoom 钳制后的实际值为准，与缩放比保持一致。
+        var next = ImageViewportMath.ComputeZoomedPan(current, anchor, oldZoom, ViewModel.Zoom, viewport);
+        PanTransform.X = next.X;
+        PanTransform.Y = next.Y;
         ClampPan();
     }
 
@@ -682,14 +678,15 @@ public sealed partial class ImageViewerPage : Page
             return;
         }
 
-        var swapped = ViewModel.RotationDegrees % 180 != 0;
-        var scaledWidth = (swapped ? contentRect.Height : contentRect.Width) * ViewModel.Zoom;
-        var scaledHeight = (swapped ? contentRect.Width : contentRect.Height) * ViewModel.Zoom;
-        var maxX = Math.Max(0, (scaledWidth - ImageHost.ActualWidth) / 2);
-        var maxY = Math.Max(0, (scaledHeight - ImageHost.ActualHeight) / 2);
+        var next = ImageViewportMath.ClampPan(
+            new ViewportPan(PanTransform.X, PanTransform.Y),
+            new Size(contentRect.Width, contentRect.Height),
+            new Size(ImageHost.ActualWidth, ImageHost.ActualHeight),
+            ViewModel.RotationDegrees,
+            ViewModel.Zoom);
 
-        PanTransform.X = Math.Clamp(PanTransform.X, -maxX, maxX);
-        PanTransform.Y = Math.Clamp(PanTransform.Y, -maxY, maxY);
+        PanTransform.X = next.X;
+        PanTransform.Y = next.Y;
     }
 
     /// <summary>指针在屏幕空间中的位置（页面坐标系）。</summary>

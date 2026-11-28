@@ -1,15 +1,15 @@
 /**
- * 视频元数据模型（M4）。
- * 职责：承载由视频文件解析出的容器、视频流与音频流信息，供详情面板与索引库使用。
+ * 视频元数据模型。
+ * 职责：承载由视频文件解析出的容器、视频流与音频流信息，供详情面板与索引库使用；作为跨层交换模型置于 Core。
  * 复用约定：全部为只读记录，由 VideoMetadataReader 统一产出；缺失字段用 null 表示，
  *          界面据此显示占位符，禁止用 0 冒充"无数据"（否则会显示"0 fps"这类误导信息）。
  * 关键约束：Duration、Width、Height 会被回写到索引库的 duration_ms、width、height 列，
- *          供 M5 之后的筛选与排序使用；码率单位统一为 bps，帧率为 fps，采样率为 Hz。
+ *          供筛选与排序使用；码率单位统一为 bps，帧率为 fps，采样率为 Hz。
  */
 
 using System.Globalization;
 
-namespace Pixbian.Media.Models;
+namespace Pixbian.Core.Models;
 
 /// <summary>视频元数据。</summary>
 public sealed record VideoMetadata
@@ -64,9 +64,7 @@ public sealed record VideoMetadata
     }
 
     /// <summary>用于展示的分辨率文本。</summary>
-    public string DimensionText => Width.HasValue && Height.HasValue
-        ? $"{Width.Value} × {Height.Value}"
-        : "—";
+    public string DimensionText => Utilities.MetadataDisplayFormat.FormatDimensions(Width, Height);
 
     /// <summary>用于展示的码率文本。</summary>
     public string BitrateText => Bitrate.HasValue

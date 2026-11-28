@@ -110,6 +110,8 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     private readonly IMediaItemRepository _mediaItems;
     private readonly ILibraryFolderRepository _libraryFolders;
     private readonly AuthService _auth;
+    private readonly AuthorizedItemResolver _itemResolver;
+    private readonly HostGuard _hostGuard;
     private readonly int _port;
     private readonly IPAddress? _bindAddress;
     private readonly ILogger _logger;
@@ -156,6 +158,8 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         // 鉴权事件（登录成败、锁定）由 AuthService 自行记录，故共享同一个记录器。
         _auth = new AuthService(storedPasswordHash, _logger);
+        _itemResolver = new AuthorizedItemResolver(mediaItems, IsPathAllowed);
+        _hostGuard = new HostGuard(_bindAddress, () => ActiveUrls);
     }
 
     /// <summary>是否已启用密码保护。</summary>
@@ -504,72 +508,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     /// 以及不含点的单标签主机名（局域网常见，如手机经 mDNS 或测试客户端使用的名字）。
     /// 含点的陌生域名与 IP 一律拒绝，阻断 DNS rebinding。
     /// </summary>
-    private bool IsHostAllowed(string host)
-    {
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            // HTTP/1.0 与本地原始客户端可不带 Host；浏览器跨域请求必带该头，
-            // 因此放行缺失 Host 不会打开 DNS rebinding 通道。
-            return true;
-        }
-
-        var authority = host.Trim();
-
-        // 剥离可选端口：IPv6 用 [::1]:port，IPv4/主机名用 name:port。
-        var portSeparator = authority.StartsWith('[')
-            ? authority.IndexOf(']', StringComparison.Ordinal) + 1
-            : authority.IndexOf(':', StringComparison.Ordinal);
-
-        if (portSeparator > 0 && portSeparator < authority.Length && authority[portSeparator] == ':')
-        {
-            authority = authority[..portSeparator];
-        }
-
-        authority = authority.Trim('[', ']');
-
-        if (authority.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || IPAddress.TryParse(authority, out _))
-        {
-            // IP 字面量：仅接受绑定地址与 ActiveUrls 中列出的本机地址。
-            if (authority.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            return IsLocalAddress(authority);
-        }
-
-        // 单标签名（无点）视为本地局域网主机名放行；含点域名需显式列于 ActiveUrls/绑定地址。
-        if (!authority.Contains('.', StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return ActiveUrls.Any(url =>
-            Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            && uri.Host.Equals(authority, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>判断地址文本是否为本机绑定地址或已枚举的监听地址。</summary>
-    private bool IsLocalAddress(string addressText)
-    {
-        if (_bindAddress is not null
-            && _bindAddress.ToString().Equals(addressText, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        foreach (var url in ActiveUrls)
-        {
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri)
-                && uri.Host.Equals(addressText, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private bool IsHostAllowed(string host) => _hostGuard.IsAllowed(host);
 
     /// <summary>套用缓存策略：会话相关响应禁止被任何中间层缓存。</summary>
     /// <remarks>
@@ -663,8 +602,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         if (validation.RotatedToken is not null)
         {
-            response.Headers["Set-Cookie"] =
-                $"pa_token={validation.RotatedToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800";
+            response.Headers["Set-Cookie"] = SessionCookie.Build(validation.RotatedToken);
         }
 
         return response;
@@ -712,8 +650,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         }
 
         var response = HttpResponse.Json(200, """{"ok":true}""");
-        response.Headers["Set-Cookie"] =
-            $"pa_token={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800";
+        response.Headers["Set-Cookie"] = SessionCookie.Build(token);
 
         return Task.FromResult(response);
     }
@@ -732,8 +669,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         LogLogout(_logger, AppLog.RedactIp(request.RemoteIp));
 
         var response = HttpResponse.Json(200, """{"ok":true}""");
-        response.Headers["Set-Cookie"] =
-            "pa_token=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+        response.Headers["Set-Cookie"] = SessionCookie.Expired();
 
         return response;
     }
@@ -852,15 +788,17 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         string idText,
         CancellationToken cancellationToken)
     {
-        if (!long.TryParse(idText, CultureInfo.InvariantCulture, out var id))
+        var resolved = await _itemResolver
+            .ResolveAsync(idText, requireImage: false, requirePathAllowed: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (resolved.InvalidId)
         {
             return HttpResponse.Json(400, """{"error":"非法的条目编号。"}""");
         }
 
-        var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-
         // 未收藏与不存在同语义：不向客户端透露「该主键存在但未收藏」。
-        if (item is null || !item.IsFavorite)
+        if (resolved.Item is not { } item)
         {
             return HttpResponse.Json(404, """{"error":"条目不存在。"}""");
         }
@@ -887,17 +825,16 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         string idText,
         CancellationToken cancellationToken)
     {
-        if (!long.TryParse(idText, CultureInfo.InvariantCulture, out var id))
+        var resolved = await _itemResolver
+            .ResolveAsync(idText, requireImage: true, requirePathAllowed: true, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (resolved.InvalidId)
         {
             return HttpResponse.Text(400, "Bad Request");
         }
 
-        var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-
-        if (item is null
-            || !item.IsFavorite
-            || item.Kind != MediaKind.Image
-            || !IsPathAllowed(item.Path))
+        if (resolved.Item is not { } item)
         {
             return HttpResponse.Text(404, "Not Found");
         }
@@ -935,15 +872,17 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         string idText,
         CancellationToken cancellationToken)
     {
-        if (!long.TryParse(idText, CultureInfo.InvariantCulture, out var id))
+        var resolved = await _itemResolver
+            .ResolveAsync(idText, requireImage: false, requirePathAllowed: true, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (resolved.InvalidId)
         {
             return HttpResponse.Text(400, "Bad Request");
         }
 
-        var item = await _mediaItems.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-
         // 只服务已收藏条目：媒体流与缩略图不因「知道主键」而越出收藏范围。
-        if (item is null || !item.IsFavorite || !IsPathAllowed(item.Path))
+        if (resolved.Item is not { } item)
         {
             return HttpResponse.Text(404, "Not Found");
         }
@@ -1073,26 +1012,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         return false;
     }
 
-    /// <summary>从 Cookie 头提取会话令牌。</summary>
-    private static string? ExtractToken(HttpRequest request)
-    {
-        var cookieHeader = request.Header("cookie");
-
-        foreach (var pair in cookieHeader.Split(';', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var separatorIndex = pair.IndexOf('=', StringComparison.Ordinal);
-
-            if (separatorIndex > 0
-                && pair[..separatorIndex].Trim().Equals("pa_token", StringComparison.Ordinal))
-            {
-                return pair[(separatorIndex + 1)..].Trim();
-            }
-        }
-
-        // 不接受 URL 中的令牌：查询串会进入浏览器历史、代理日志与 Referer（CWE-598），
-        // 会话凭据只能经 HttpOnly Cookie 承载。
-        return null;
-    }
+    private static string? ExtractToken(HttpRequest request) => SessionCookie.Extract(request);
 
     private static MediaKind? ParseKind(string? value) => value?.ToLowerInvariant() switch
     {

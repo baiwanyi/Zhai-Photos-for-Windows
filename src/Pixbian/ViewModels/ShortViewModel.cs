@@ -21,7 +21,6 @@ using Microsoft.UI.Xaml.Media;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
 using Pixbian.Core.Services;
-using Pixbian.Media.Models;
 using Pixbian.Media.Services;
 using Pixbian.Services;
 using Windows.Media.Core;

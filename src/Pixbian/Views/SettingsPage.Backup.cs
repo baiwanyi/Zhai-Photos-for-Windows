@@ -18,6 +18,7 @@ using Microsoft.Windows.Storage.Pickers;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
 using Pixbian.Core.Services;
+using Pixbian.Services;
 using Pixbian.ViewModels;
 
 namespace Pixbian.Views;
@@ -255,19 +256,7 @@ public sealed partial class SettingsPage
             Content = content
         };
 
-        ContentDialogResult result;
-
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            // 对话框被外部关闭（如应用退出）时 ShowAsync 会取消，属预期行为。
-            return false;
-        }
-
-        return result is ContentDialogResult.Primary;
+        return await DialogService.ShowAsync(dialog) is true;
     }
 
     /// <summary>把同步开关、周期与状态文案同步为当前设置；进入设置页时调用。</summary>

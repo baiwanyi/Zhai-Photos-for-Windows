@@ -14,6 +14,8 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pixbian.Core.Abstractions;
 using Pixbian.Core.Models;
+using Pixbian.Core.Utilities;
+using Pixbian.Data.Sqlite;
 
 namespace Pixbian.Data.Repositories;
 
@@ -159,16 +161,12 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
         {
             foreach (var chunk in mediaIds.Chunk(MaxItemsPerBatch))
             {
-                var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+                var names = SqliteInClause.Build(chunk.Length);
 
                 using var favoriteCommand = connection.CreateCommand();
                 favoriteCommand.Transaction = transaction;
                 favoriteCommand.CommandText = $"UPDATE media_items SET is_favorite = 1 WHERE id IN ({names});";
-
-                for (var i = 0; i < chunk.Length; i++)
-                {
-                    favoriteCommand.Parameters.AddWithValue($"@p{i}", chunk[i]);
-                }
+                SqliteInClause.Bind(favoriteCommand.Parameters, chunk);
 
                 await favoriteCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -178,7 +176,7 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
 
         foreach (var chunk in mediaIds.Chunk(MaxItemsPerBatch))
         {
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
@@ -198,11 +196,7 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
 
             command.Parameters.AddWithValue("@group_id", groupId);
             command.Parameters.AddWithValue("@added_utc", addedUtc);
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -231,16 +225,12 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
 
         foreach (var chunk in mediaIds.Chunk(MaxItemsPerBatch))
         {
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = $"DELETE FROM favorite_group_items WHERE media_id IN ({names});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -267,16 +257,12 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
 
         foreach (var chunk in mediaIds.Chunk(MaxItemsPerBatch))
         {
-            var names = string.Join(", ", Enumerable.Range(0, chunk.Length).Select(i => $"@p{i}"));
+            var names = SqliteInClause.Build(chunk.Length);
 
             using var command = connection.CreateCommand();
             command.CommandText =
                 $"SELECT media_id, group_id FROM favorite_group_items WHERE media_id IN ({names});";
-
-            for (var i = 0; i < chunk.Length; i++)
-            {
-                command.Parameters.AddWithValue($"@p{i}", chunk[i]);
-            }
+            SqliteInClause.Bind(command.Parameters, chunk);
 
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -325,6 +311,5 @@ public sealed class SqliteFavoriteGroupRepository : IFavoriteGroupRepository
         ItemCount = reader.GetInt32(3)
     };
 
-    private static string FormatUtc(DateTimeOffset value) =>
-        value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+    private static string FormatUtc(DateTimeOffset value) => IsoUtc.Format(value);
 }

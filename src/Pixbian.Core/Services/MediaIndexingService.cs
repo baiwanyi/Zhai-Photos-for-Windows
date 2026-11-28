@@ -117,10 +117,8 @@ public sealed class MediaIndexingService
                 continue;
             }
 
-            await _mediaItems.UpsertBatchAsync(batch, cancellationToken).ConfigureAwait(false);
-            indexed += batch.Count;
-            batch.Clear();
-            progress?.Report(new IndexingProgress(indexed));
+            indexed += await FlushBatchAsync(batch, progress, indexed, cancellationToken)
+                .ConfigureAwait(false);
 
             // 规模化扫描时逐批让出：写锁释放后留出窗口，前台浏览的查询与缩略图解码才排得上。
             await ThrottleAsync(indexed, Stopwatch.GetElapsedTime(batchCycleStarted), cancellationToken)
@@ -130,10 +128,8 @@ public sealed class MediaIndexingService
 
         if (batch.Count > 0)
         {
-            await _mediaItems.UpsertBatchAsync(batch, cancellationToken).ConfigureAwait(false);
-            indexed += batch.Count;
-            batch.Clear();
-            progress?.Report(new IndexingProgress(indexed));
+            indexed += await FlushBatchAsync(batch, progress, indexed, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // 存在不可访问目录时放弃对账：其子树的条目本次不会被发现，
@@ -160,6 +156,23 @@ public sealed class MediaIndexingService
             indexedUtc,
             inaccessibleDirectories.Count,
             skippedReconcile);
+    }
+
+    /// <summary>写入一批条目、上报进度并清空批次，返回本批写入条数。</summary>
+    /// <remarks>满批与尾批共用本方法，避免「写库 + 计数 + 清空 + 上报」两处漂移。</remarks>
+    private async Task<int> FlushBatchAsync(
+        List<MediaItem> batch,
+        IProgress<IndexingProgress>? progress,
+        int indexedBefore,
+        CancellationToken cancellationToken)
+    {
+        await _mediaItems.UpsertBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+
+        var written = batch.Count;
+        batch.Clear();
+        progress?.Report(new IndexingProgress(indexedBefore + written));
+
+        return written;
     }
 
     /// <summary>由文件信息构造媒体条目。</summary>

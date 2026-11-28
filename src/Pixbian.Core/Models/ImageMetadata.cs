@@ -1,6 +1,6 @@
 /**
- * 图像元数据模型（M3）。
- * 职责：承载由图片文件解析出的拍摄参数与设备信息，供详情面板展示。
+ * 图像元数据模型。
+ * 职责：承载由图片文件解析出的拍摄参数与设备信息，供详情面板展示；作为跨层交换模型置于 Core。
  * 复用约定：全部为只读记录，由 ImageMetadataReader 统一产出，界面层只做展示不做加工；
  *          缺失字段统一用 null 表示，界面据此显示占位符，禁止用 0 或空串冒充"无数据"。
  * 关键约束：GPS 坐标属于敏感个人信息（PIPL），默认仅用于展示且不做持久化到索引库，
@@ -9,7 +9,7 @@
 
 using System.Globalization;
 
-namespace Pixbian.Imaging.Models;
+namespace Pixbian.Core.Models;
 
 /// <summary>图像元数据。</summary>
 public sealed record ImageMetadata
@@ -74,9 +74,7 @@ public sealed record ImageMetadata
         : "—";
 
     /// <summary>用于展示的像素尺寸文本。</summary>
-    public string DimensionText => Width.HasValue && Height.HasValue
-        ? $"{Width.Value} × {Height.Value}"
-        : "—";
+    public string DimensionText => Utilities.MetadataDisplayFormat.FormatDimensions(Width, Height);
 
     /// <summary>把秒数格式化为摄影惯例的快门文本；非正数属损坏的 EXIF，显示占位符。</summary>
     private static string FormatShutter(double seconds) =>
