@@ -5,8 +5,9 @@
  * 复用约定：图片经 BitmapDecoder + BitmapTransform 重采样（缩小用 Fant、放大用 Cubic），
  *          绕过 Windows 系统缩略图缓存的低质量 JPEG，
  *          也不使用 BitmapImage.DecodePixelWidth（其插值模式不可控，画质偏软）；
- *          视频默认使用系统缩略图 API（IThumbnailProvider），因自行解码视频帧成本高且依赖更多编解码器；
- *          但时长超过门槛的长视频改为按固定位置抽帧——片头多为黑场、台标或字幕，作为封面没有辨识度。
+ *          视频常规走系统缩略图 API（IThumbnailProvider），因自行解码视频帧成本高且依赖更多编解码器；
+ *          长视频改为按固定位置抽帧——片头多为黑场、台标或字幕，作为封面没有辨识度；
+ *          系统 handler 缺失的容器（MKV/WebM/AVI 等）在两路都失败时强制抽帧兜底，避免封面缺失。
  *          尺寸探测只读文件头不解码像素，用于在缩略图到位之前确定宽高比，避免布局从方图跳变，
  *          该读取经 MediaDimensionReader 与后台元数据回填共用同一份实现。
  * 关键约束：解码与重采样是 CPU 密集操作，一律经信号量限流后放到线程池执行；
@@ -573,28 +574,68 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
             mode);
     }
 
-    /// <summary>视频缩略图：长视频按固定时间点抽帧，其余沿用系统 IThumbnailProvider。</summary>
+    /// <summary>视频缩略图：定点抽帧与系统 IThumbnailProvider 互为回退，任一路径成功即返回。</summary>
     /// <param name="file">视频文件。</param>
     /// <param name="physicalSize">显示区最长边（物理像素）。</param>
+    /// <remarks>
+    /// 系统缩略图依赖容器格式的 handler，MKV / WebM / AVI / TS 等容器未必注册，
+    /// 仅靠系统路径会让这部分视频永久无封面；反之定点抽帧也受编解码器限制。
+    /// 两条路径按「长视频优先抽帧、短视频优先系统」的次序各试一次，覆盖彼此的盲区。
+    /// </remarks>
     private static async Task<byte[]?> EncodeVideoThumbnailAsync(StorageFile file, int physicalSize)
     {
-        var frame = await TryEncodeCoverFrameAsync(file, physicalSize);
+        var frame = await TryEncodeCoverFrameAsync(file, physicalSize, force: false);
 
-        return frame ?? await EncodeSystemVideoThumbnailAsync(file, physicalSize);
+        if (frame is not null)
+        {
+            return frame;
+        }
+
+        byte[]? system = null;
+
+        try
+        {
+            system = await EncodeSystemVideoThumbnailAsync(file, physicalSize);
+        }
+        catch (Exception)
+        {
+            // 容器无系统 handler 时 GetThumbnailAsync 可能抛 COMException 而非返回 null，
+            // 此处必须吞掉才能继续走强制抽帧兜底。
+        }
+
+        if (system is not null && system.Length > 0)
+        {
+            return system;
+        }
+
+        // 系统无 handler 时必须无视时长门槛再抽一次：短视频没有过去那次「优先抽帧」的机会，
+        // 若只回退系统就会永久停在失败占位。
+        return await TryEncodeCoverFrameAsync(file, physicalSize, force: true);
     }
 
-    /// <summary>时长超过门槛时按 <see cref="LongVideoCoverPosition"/> 抽帧；未达门槛或抽帧失败返回 null，由调用方回退。</summary>
+    /// <summary>按 <see cref="LongVideoCoverPosition"/> 抽帧；未达门槛或抽帧失败返回 null，由调用方回退。</summary>
     /// <param name="file">视频文件。</param>
     /// <param name="physicalSize">显示区最长边（物理像素）。</param>
-    private static async Task<byte[]?> TryEncodeCoverFrameAsync(StorageFile file, int physicalSize)
+    /// <param name="force">是否忽略时长门槛：系统缩略图缺 handler 时对短视频强制抽帧兜底。</param>
+    private static async Task<byte[]?> TryEncodeCoverFrameAsync(
+        StorageFile file, int physicalSize, bool force)
     {
         try
         {
-            // 时长与尺寸复用 MediaDimensionReader（与后台回填同一份实现）：时长判断先于建片段，
-            // 短视频因此完全不付出抽帧成本——系统缩略图有缓存，代价低得多。
+            // 时长与尺寸复用 MediaDimensionReader（与后台回填同一份实现）：常规路径下
+            // 短视频完全不付出抽帧成本——系统缩略图有缓存，代价低得多。
             var media = await MediaDimensionReader.ReadAsync(file, true);
 
-            if (media is not { } info || info.DurationMs < LongVideoCoverThreshold.TotalMilliseconds)
+            // 尺寸未知时无法按纵横比计算抽帧目标，交给系统缩略图兜底。
+            if (media is not { } info)
+            {
+                return null;
+            }
+
+            // DurationMs 为 null（部分容器元数据缺失）不能当作「短于门槛」跳过，
+            // 否则这类视频既抽不到帧、系统又无 handler，封面永久缺失。
+            if (!force && info.DurationMs is { } durationMs
+                && durationMs < LongVideoCoverThreshold.TotalMilliseconds)
             {
                 return null;
             }
@@ -603,7 +644,7 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
             var composition = new MediaComposition();
             composition.Clips.Add(clip);
 
-            // 抽帧位置不得越过片段末尾：门槛远高于该位置，越界只可能来自元数据与实际时长不符。
+            // 抽帧位置不得越过片段末尾：短视频兜底时 20 秒位置必然越界，钳到末尾取最后一帧。
             var position = TimeSpan.FromTicks(Math.Min(LongVideoCoverPosition.Ticks, clip.OriginalDuration.Ticks));
             var (width, height) = ScaleToLongestSide(info.Width, info.Height, physicalSize);
 
@@ -613,7 +654,7 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
                 height,
                 VideoFramePrecision.NearestFrame);
 
-            if (frame is null)
+            if (frame is null || frame.Size == 0)
             {
                 return null;
             }
@@ -622,7 +663,7 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
         }
         catch (Exception)
         {
-            // 抽帧是增强路径：编码不受支持、缺少解码器、文件被占用都退回系统缩略图，不向上抛。
+            // 抽帧是增强路径：编码不受支持、缺少解码器、文件被占用都退回其他路径，不向上抛。
             return null;
         }
     }

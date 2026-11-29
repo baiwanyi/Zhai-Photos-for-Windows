@@ -417,7 +417,10 @@ public sealed class ThumbnailPresenter : Control
         var name = State switch
         {
             ThumbnailLoadState.Loaded => nameof(ThumbnailLoadState.Loaded),
-            ThumbnailLoadState.Failed => nameof(ThumbnailLoadState.Failed),
+
+            // 文件不存在（Missing）与解码失败（Failed）共用 Failed 占位层，差异只在文本；
+            // 落入默认分支会让失效文件永久停在 Loading 骨架屏，连路径提示都不显示。
+            ThumbnailLoadState.Failed or ThumbnailLoadState.Missing => nameof(ThumbnailLoadState.Failed),
             _ => nameof(ThumbnailLoadState.Loading)
         };
 
