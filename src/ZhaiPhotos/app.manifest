@@ -34,7 +34,7 @@
     但运行期 Package.Current 为空，文件关联与文件类型图标均不生效。
   -->
   <msix xmlns="urn:schemas-microsoft-com:msix.v1"
-        publisher="CN=ZhaiPhotos, O=Baiwanyi, C=CN"
+        publisher="CN=Webian App, O=Baiwanyi, C=CN"
         packageName="ZhaiPhotos"
         applicationId="ZhaiPhotos" />
 

@@ -5,6 +5,8 @@
     自动定位 dotnet SDK（PATH 优先，回退默认安装路径），先构建再独立启动应用进程；
     启动前请求 Shell 重建图标缓存，使任务栏与开始菜单显示最新图标。
     用法：.\scripts\Build-ZhaiPhotos.ps1（Debug）或 .\scripts\Build-ZhaiPhotos.ps1 -Configuration Release
+    XAML 改动保护：增量构建只更新独立 XBF、不更新打包进 PRI 的 XBF，导致改了 XAML 界面却不变。
+    本脚本在构建前比对源码 XAML 与 PRI 时间戳，若 XAML 更新则自动 -t:Rebuild 强制刷新。
     注意：产物路径中的 TFM 由 MSBuild 从 csproj 动态读取（TargetFramework 升级后本脚本免改）；
     x64 平台与 RID 仍为固定约定（csproj 为复制 FFmpeg 原生库设置了 RuntimeIdentifier=win-x64，
     故产物落在 win-x64 子目录），若修改平台或 RuntimeIdentifier 需同步更新。
@@ -22,15 +24,32 @@ if (-not (Test-Path $dotnetPath)) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $csproj = Join-Path $root 'src\ZhaiPhotos\ZhaiPhotos.csproj'
-& $dotnetPath build $csproj -c $Configuration --nologo
-if ($LASTEXITCODE -ne 0) {
-    throw "构建失败（退出码 $LASTEXITCODE），请检查上方输出。"
-}
+$projectDir = Join-Path $root 'src\ZhaiPhotos'
 
 # TFM 从项目文件动态读取，避免脚本随 TFM 升级而失效（曾硬编码 net8.0 于 net10 迁移后报错）。
 $tfm = (& $dotnetPath msbuild $csproj -getProperty:TargetFramework -nologo | Out-String).Trim()
 if ([string]::IsNullOrWhiteSpace($tfm)) {
     throw '未能从 csproj 读取 TargetFramework，请确认 dotnet msbuild -getProperty 可用（需 .NET 8+ SDK）。'
+}
+
+# 增量构建只更新独立 XBF，不更新打包进 PRI 的 XBF；XAML 运行时取的是 PRI 内那份，
+# 故 PRI 落后于任何 XAML 时必须完全重建，否则「改了 XAML 界面却不变」。
+$pri = Join-Path $root "src\ZhaiPhotos\bin\x64\$Configuration\$tfm\win-x64\ZhaiPhotos.pri"
+$newestXaml = Get-ChildItem -LiteralPath $projectDir -Filter '*.xaml' -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
+    Measure-Object -Property LastWriteTime -Maximum |
+    Select-Object -ExpandProperty Maximum
+$needsRebuild = $newestXaml -and (-not (Test-Path $pri) -or $newestXaml -gt (Get-Item -LiteralPath $pri).LastWriteTime)
+
+if ($needsRebuild) {
+    Write-Host "检测到 XAML 比资源索引新（$($newestXaml.ToString('HH:mm:ss'))），执行完全重建以刷新 PRI ..."
+    & $dotnetPath build $csproj -c $Configuration -t:Rebuild --nologo
+}
+else {
+    & $dotnetPath build $csproj -c $Configuration --nologo
+}
+if ($LASTEXITCODE -ne 0) {
+    throw "构建失败（退出码 $LASTEXITCODE），请检查上方输出。"
 }
 
 # 图标资源（Assets\app.ico 与包徽标 PNG）改动后，Windows 仍按缓存的旧图渲染任务栏与

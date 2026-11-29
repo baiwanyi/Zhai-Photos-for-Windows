@@ -62,21 +62,31 @@
                 <ColumnDefinition Width="140"/>
             </Grid.ColumnDefinitions>
 
-            <StackPanel
+            <!-- 用 Grid 而非水平 StackPanel：后者在垂直方向只给子元素各自所需高度，
+                 子元素的 VerticalAlignment 无处生效，24px 图片与约 16px 文字会顶部对齐而显得不齐。
+                 Grid 行高由最高子元素决定，两列均可真正垂直居中。 -->
+            <Grid
                 Grid.Column="0"
                 Margin="16,0,0,0"
                 VerticalAlignment="Center"
-                Orientation="Horizontal"
-                Spacing="12">
+                ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
                 <!-- 品牌 logo：浅色模式用深色图、深色模式用浅色图，由代码后置按实际主题换源 -->
                 <Image x:Name="LogoImage"
-                       Width="16"
-                       Height="16"/>
+                       Width="24"
+                       Height="24"
+                       VerticalAlignment="Center"/>
                 <TextBlock
+                    Grid.Column="1"
                     VerticalAlignment="Center"
-                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Style="{StaticResource BodyTextBlockStyle}"
+                    FontSize="15"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                     Text="宅片"/>
-            </StackPanel>
+            </Grid>
 
             <!--
                 搜索框：宽度随窗口缩放，但不超过 720px；最大化时约 720px。

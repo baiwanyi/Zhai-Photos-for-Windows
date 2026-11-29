@@ -1,9 +1,12 @@
 ﻿<#
 .SYNOPSIS
-    生成应用图标资源：以 Assets/app-icon.png 为唯一数据源，输出 ICO、包徽标及其全部限定符变体。
+    生成应用图标资源：以 Assets/app-icon.svg 为唯一数据源，输出 ICO、包徽标及其全部限定符变体。
 
 .DESCRIPTION
     用 Windows PowerShell 5.1 自带的 GDI+（System.Drawing）位图管线离线缩放，零外部依赖。
+    SVG 是唯一真相源：脚本内嵌矢量解析与光栅化，避免两份源图（app-icon.png 与 app-icon.svg）
+    颜色失步——曾因 PNG 是浅色、SVG 是深色而生成整套白色图标。光栅化产物 app-icon.png
+    仅供查看，由脚本覆盖写入，不要手工编辑。
     包徽标（PNG）与 ICO 内部帧用不同的编码：
     - 徽标 PNG 直接输出 PNG；
     - app.ico 内部必须是 32bpp DIB（BMP）帧，不能用 PNG 帧——AppWindow.SetIcon 底层走
@@ -22,28 +25,116 @@
     - Square150x150Logo：开始菜单中等图块，输出 scale 限定符。
     - StoreLogo：应用商店/程序列表，输出 scale 限定符。
 
-    关键约束：源图必须自带透明通道——带底板会把底色复制进每一个产物。
+    关键约束：SVG 仅支持单条 path、绝对 M/C/L/Z 命令与 6 位十六进制纯色 fill；
+    出现相对命令、未知命令或非纯色 fill 时显式抛错（fail-fast），不静默生成错误图标。
+    源图自带透明通道——带底板会把底色复制进每一个产物。
 
-    图标更换后替换 app-icon.png 并重新运行本脚本即可：
+    图标更换后只改 app-icon.svg 并重新运行本脚本即可：
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\New-AppIcon.ps1
 #>
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$svgFile = Join-Path $root 'src\ZhaiPhotos\Assets\app-icon.svg'
 $sourceFile = Join-Path $root 'src\ZhaiPhotos\Assets\app-icon.png'
 $icoFile = Join-Path $root 'src\ZhaiPhotos\Assets\app.ico'
 $assetDir = Join-Path $root 'src\ZhaiPhotos\Assets'
 
 Add-Type -AssemblyName System.Drawing
 
-if (-not (Test-Path -LiteralPath $sourceFile)) {
-    throw "未找到图标源图：$sourceFile"
+if (-not (Test-Path -LiteralPath $svgFile)) {
+    throw "未找到图标矢量源：$svgFile"
 }
 
-# 源图一次读入内存；GDI+ 的 Bitmap(Stream) 要求流在 Bitmap 生命周期内保持打开，故不释放
-$sourceStream = [System.IO.MemoryStream]::new([System.IO.File]::ReadAllBytes($sourceFile))
-$source = [System.Drawing.Bitmap]::new($sourceStream)
+# 把 SVG 的 path 光栅化为高分辨率位图。
+# 关键约束：只支持本项目 SVG 的形态——单条 path、绝对 M/C/L/Z、6 位十六进制纯色 fill。
+# 出现相对命令或未知命令时显式抛错：静默跳过会让图标悄悄变形或变色，正是本次 bug 的类型。
+function New-BitmapFromSvg {
+    param([string]$Path, [int]$Size)
+
+    $text = [System.IO.File]::ReadAllText($Path)
+
+    $vbMatch = [regex]::Match($text, 'viewBox="([^"]+)"')
+    if (-not $vbMatch.Success) { throw "SVG 缺少 viewBox：$Path" }
+    $vb = @($vbMatch.Groups[1].Value -split '\s+' | ForEach-Object { [double]$_ })
+    if ($vb.Count -ne 4 -or $vb[2] -le 0 -or $vb[3] -le 0) {
+        throw "SVG viewBox 无效：$($vbMatch.Groups[1].Value)"
+    }
+
+    $dMatch = [regex]::Match($text, '\sd="([^"]{20,})"')
+    if (-not $dMatch.Success) { throw "SVG 缺少有效的 path d：$Path" }
+    $d = $dMatch.Groups[1].Value
+
+    $relative = @($d.ToCharArray() | Where-Object { [char]::IsLower($_) } | Select-Object -Unique)
+    if ($relative.Count -gt 0) {
+        throw "SVG path 含不支持的相对命令：$($relative -join '')"
+    }
+
+    $fillMatch = [regex]::Match($text, 'fill="(#[0-9a-fA-F]{6})"')
+    if (-not $fillMatch.Success) { throw "SVG 缺少 6 位十六进制 fill：$Path" }
+    $color = [System.Drawing.ColorTranslator]::FromHtml($fillMatch.Groups[1].Value)
+
+    $scale = [Math]::Min($Size / $vb[2], $Size / $vb[3])
+    function ToPoint([string]$X, [string]$Y) {
+        [System.Drawing.PointF]::new(
+            [float](([double]$X - $vb[0]) * $scale),
+            [float](([double]$Y - $vb[1]) * $scale))
+    }
+
+    $gp = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $tokens = @([regex]::Matches($d, '[MCLZ]|[-+]?[0-9]*\.?[0-9]+') | ForEach-Object { $_.Value })
+    $i = 0
+    $cmd = $null
+    $cur = [System.Drawing.PointF]::Empty
+
+    while ($i -lt $tokens.Count) {
+        $token = $tokens[$i]
+        if ($token -match '^[A-Z]$') { $cmd = $token; $i++ }
+
+        switch ($cmd) {
+            'M' {
+                $cur = ToPoint $tokens[$i] $tokens[$i + 1]; $i += 2
+                $gp.StartFigure()
+                $cmd = 'L'
+            }
+            'L' {
+                $p = ToPoint $tokens[$i] $tokens[$i + 1]; $i += 2
+                $gp.AddLine($cur, $p)
+                $cur = $p
+            }
+            'C' {
+                $p1 = ToPoint $tokens[$i]     $tokens[$i + 1]; $i += 2
+                $p2 = ToPoint $tokens[$i]     $tokens[$i + 1]; $i += 2
+                $p3 = ToPoint $tokens[$i]     $tokens[$i + 1]; $i += 2
+                $gp.AddBezier($cur, $p1, $p2, $p3)
+                $cur = $p3
+            }
+            'Z' { $gp.CloseFigure() }
+            default { throw "未知的 SVG path 命令：$cmd（文件：$Path）" }
+        }
+    }
+
+    $bitmap = [System.Drawing.Bitmap]::new($Size, $Size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $brush = [System.Drawing.SolidBrush]::new($color)
+        try { $g.FillPath($brush, $gp) } finally { $brush.Dispose() }
+    }
+    finally {
+        $g.Dispose()
+        $gp.Dispose()
+    }
+
+    return $bitmap
+}
+
+# SVG 光栅化为 1000×1000 源图，并落盘供查看（不再是手工维护的输入）。
+$source = New-BitmapFromSvg -Path $svgFile -Size 1000
+$source.Save($sourceFile, [System.Drawing.Imaging.ImageFormat]::Png)
+Write-Host "已从 SVG 光栅化源图：$sourceFile"
 
 # 用 GDI+ 高质量插值把位图缩放到指定宽高
 function New-ScaledBitmap {

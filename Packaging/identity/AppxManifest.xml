@@ -17,7 +17,7 @@
 
   <Identity
     Name="ZhaiPhotos"
-    Publisher="CN=ZhaiPhotos, O=Baiwanyi, C=CN"
+    Publisher="CN=Webian App, O=Baiwanyi, C=CN"
     Version="1.0.0.0"
     ProcessorArchitecture="neutral" />
 

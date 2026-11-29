@@ -53,8 +53,10 @@ $rootCer = Join-Path $outDir 'ZhaiPhotosRoot.cer'
 # 叶子的 Subject 必须与 Packaging/identity/AppxManifest.xml 的 Identity.Publisher、
 # 以及 src/ZhaiPhotos/app.manifest 中 msix 元素的 publisher 逐字符一致；
 # 根证书是独立的信任锚，Subject 可以不同。
-$subject = 'CN=ZhaiPhotos, O=Baiwanyi, C=CN'
-$rootSubject = 'CN=ZhaiPhotos Root, O=Baiwanyi, C=CN'
+# 本机稀疏包签名身份：后续更新统一沿用此主体与密码（密码由调用方经 -PfxPassword 传入，
+# 不写入脚本源码）。叶子 Subject 必须与清单 Publisher、app.manifest 的 publisher 逐字符一致。
+$subject = 'CN=Webian App, O=Baiwanyi, C=CN'
+$rootSubject = 'CN=Webian App Root, O=Baiwanyi, C=CN'
 $packageName = 'ZhaiPhotos'
 
 function Resolve-SdkTool {
