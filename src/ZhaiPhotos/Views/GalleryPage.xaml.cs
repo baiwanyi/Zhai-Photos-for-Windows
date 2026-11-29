@@ -85,9 +85,6 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
 
         InitializeComponent();
 
-        // 索引进度提示条由代码插入：见 CreateIndexingInfoBar 的说明。
-        CreateIndexingInfoBar();
-
         // 等高视图行高随视口宽度自适应：窗口最大化后图片同步变大，而不是单纯多塞几张。
         JustifiedView.SizeChanged += (_, _) => UpdateJustifiedRowHeight();
 
@@ -124,57 +121,6 @@ public sealed partial class GalleryPage : Page, INotifyPropertyChanged
 
     /// <summary>承载本页的主窗口，用于打开图片查看器。</summary>
     public MainWindow Owner { get; set; } = null!;
-
-    /// <summary>索引进度提示条（代码构建，XAML 中不存在对应元素）。</summary>
-    private InfoBar? _indexingInfoBar;
-
-    /// <summary>在页头与内容区之间插入索引进度提示条。</summary>
-    /// <remarks>
-    /// 代码构建而非写进 XAML：本项目的 XAML 产物曾多次出现 XBF 与连接点代码不同步、
-    /// 新增元素后启动即在 Connect 强转处崩溃的问题；代码建控件不产生连接点，形态也更可控。
-    /// 根 Grid 的第二行本就是给这类整宽提示预留的空行，折叠时行高归零、内容区自动回位。
-    /// </remarks>
-    private void CreateIndexingInfoBar()
-    {
-        if (Content is not Grid root)
-        {
-            return;
-        }
-
-        _indexingInfoBar = new InfoBar
-        {
-            Margin = new Thickness(48, 0, 48, 8),
-            IsClosable = false,
-            IsOpen = false,
-            Severity = InfoBarSeverity.Informational,
-            Title = "正在索引图库"
-        };
-
-        Grid.SetRow(_indexingInfoBar, 1);
-        root.Children.Add(_indexingInfoBar);
-    }
-
-    /// <summary>更新索引进度提示条：索引期间展开一行文字，结束后收起。</summary>
-    /// <param name="isIndexing">是否正在索引。</param>
-    /// <param name="message">进度文案（当前扫描路径 / 已处理文件数）。</param>
-    /// <remarks>
-    /// 由主窗口按设置视图模型的状态调用，页面自身不订阅索引事件：
-    /// 索引的发起方可能是左栏「添加文件夹」也可能是设置页，页面只承担呈现。
-    /// </remarks>
-    internal void ShowIndexingStatus(bool isIndexing, string? message)
-    {
-        if (_indexingInfoBar is null)
-        {
-            return;
-        }
-
-        if (isIndexing && !string.IsNullOrWhiteSpace(message))
-        {
-            _indexingInfoBar.Message = message;
-        }
-
-        _indexingInfoBar.IsOpen = isIndexing;
-    }
 
     /// <summary>是否存在选中项。</summary>
     public bool HasSelection

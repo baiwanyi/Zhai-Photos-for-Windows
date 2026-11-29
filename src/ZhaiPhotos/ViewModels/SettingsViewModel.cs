@@ -53,6 +53,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private int _indexedCount;
 
+    /// <summary>索引进度百分比（0–100）；以该扫描源已索引条目数估算总量。</summary>
+    [ObservableProperty]
+    private double _indexProgress;
+
+    /// <summary>首次索引（库中无该目录条目）时总量未知，进度条以不确定模式显示。</summary>
+    [ObservableProperty]
+    private bool _isIndexProgressIndeterminate;
+
     /// <summary>回填是否已在运行（互锁标志，1 表示在跑）。</summary>
     private int _backfillRunning;
 
@@ -774,10 +782,33 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         StatusText = $"正在扫描：{row.Folder.Path}";
         IndexedCount = 0;
+        IndexProgress = 0;
+
+        // 以该目录已索引条目数估算本次总量：重扫时与本次发现集合接近。
+        var estimatedTotal = await _mediaItems.CountByQueryAsync(
+            new MediaQuery { DirectoryPath = row.Folder.Path });
+
+        if (estimatedTotal == 0)
+        {
+            // 首次索引库中尚无该目录条目：在线程池用枚举器快速统计受支持文件数作为分母。
+            // 只做 FileInfo 遍历（不解码、不写库），代价远低于索引本身，换来真实的百分比反馈，
+            // 否则进度只能停在不确定模式，左栏标题后无法追加百分比。
+            var root = PathGuard.NormalizeDirectory(row.Folder.Path);
+            var counter = new InaccessibleDirectoryCounter();
+            estimatedTotal = await Task.Run(() =>
+                FileSystemMediaFileEnumerator.Instance.Enumerate(root, counter).Count());
+        }
+
+        IsIndexProgressIndeterminate = estimatedTotal == 0;
 
         var progress = new Progress<IndexingProgress>(p =>
         {
             IndexedCount = p.ProcessedCount;
+            if (estimatedTotal > 0)
+            {
+                IndexProgress = Math.Min(100.0, (double)p.ProcessedCount / estimatedTotal * 100);
+            }
+
             StatusText = p.Phase == IndexingPhase.Reconciling
                 ? $"已处理 {p.ProcessedCount} 个文件，正在清理失效条目…"
                 : $"已处理 {p.ProcessedCount} 个文件";
@@ -787,6 +818,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         // （即 UI 线程）上同步执行，目录里文件极多时会把消息循环卡住数秒乃至更久，
         // 表现为界面无响应。进度仍经 Progress 回到 UI 线程更新，界面全程可响应。
         var report = await Task.Run(() => _indexingService.ScanAsync(row.Folder, progress));
+        IndexProgress = 100;
         row.UpdateLastScan(report.CompletedUtc);
         RefreshLastIndexText();
 

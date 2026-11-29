@@ -292,6 +292,9 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
         var dialog = new ContentDialog
         {
             Title = ViewModel.EditingRuleId is null ? "新建规则" : "编辑规则",
+            // 表单含可超长的正则错误提示，ContentDialog 默认按内容测量宽度，会被撑到整窗宽；
+            // 显式上限让内部 TextBlock 的 Wrap 有有限可用宽度。
+            MaxWidth = 520,
             Content = RuleFormPanel,
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
@@ -394,10 +397,6 @@ public sealed partial class CategoryPage : Page, INotifyPropertyChanged
 
         await ViewModel.DeleteRuleAsync(rule);
     }
-
-    /// <summary>执行批量重新匹配。</summary>
-    private async void OnApplyRulesClick(object sender, RoutedEventArgs e) =>
-        await ViewModel.ApplyRulesAsync();
 
     // —— 表单联动 ——
 

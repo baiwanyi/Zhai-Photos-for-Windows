@@ -8,8 +8,8 @@
  * 关键约束：新增或修改规则前必须先校验正则——语法非法或存在性能风险的规则不得入库；
  *          分类名称入库前必须校验重名（名称唯一约束，编辑时排除自身）；
  *          禁用分类仅使其下规则退出匹配（仓储层 join 过滤），不改动已有归属；
- *          批量重匹配分批处理（分页读取 + 逐页写回），当前无用户取消入口，
- *          超时兜底只来自整批 30 秒总时限（CategoryRuleEngine）。
+ *          批量重匹配分批处理（分页读取 + 线程池匹配 + 批间让出），大库连续推进时界面仍可响应；
+ *          当前无用户取消入口，超时兜底只来自整批 30 秒总时限（CategoryRuleEngine）。
  */
 
 using System.Collections.ObjectModel;
@@ -29,7 +29,11 @@ public sealed record RuleDisplay(CategoryRule Rule, string CategoryName);
 /// <summary>分类规则管理视图模型。</summary>
 public sealed partial class CategoryViewModel : ObservableObject
 {
-    private const int MatchPageSize = 1000;
+    /// <summary>单批匹配条数：一次 1000 条的规则匹配足以占死 UI 线程数百毫秒，降到 200 配合批间让出。</summary>
+    private const int MatchPageSize = 200;
+
+    /// <summary>批间让出间隔：连续满负荷推进会吃满 CPU 与数据库写锁，用户此间操作会表现为界面卡死。</summary>
+    private static readonly TimeSpan MatchBatchInterval = TimeSpan.FromMilliseconds(120);
 
     private readonly ICategoryRepository _categories;
     private readonly ICategoryRuleRepository _rules;
@@ -58,6 +62,14 @@ public sealed partial class CategoryViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _isBusy;
+
+    /// <summary>匹配进度百分比（0–100）；按已处理条数占全库条目数计算。</summary>
+    [ObservableProperty]
+    private double _matchProgress;
+
+    /// <summary>条目总数为零（空库）时进度条以不确定模式显示，避免 0/0。</summary>
+    [ObservableProperty]
+    private bool _isMatchProgressIndeterminate;
 
     // 新建/编辑规则的表单草稿；对话框打开时注入初值，确认时按 EditingRuleId 分流保存。
     [ObservableProperty]
@@ -123,6 +135,10 @@ public sealed partial class CategoryViewModel : ObservableObject
         }
     }
 
+    /// <summary>规则表单校验提示是否为错误（未选分类或正则非法），供界面标红。</summary>
+    public bool IsNewRuleValidationError =>
+        NewRuleCategoryId <= 0 || !CategoryRuleHelper.ValidatePattern(NewRulePattern).IsValid;
+
     /// <summary>分类名称是否可用：非空且不与其它分类重名（编辑时排除自身）。</summary>
     public bool IsNewCategoryNameValid =>
         !string.IsNullOrWhiteSpace(NewCategoryName)
@@ -146,6 +162,7 @@ public sealed partial class CategoryViewModel : ObservableObject
     public void NotifyValidationChanged()
     {
         OnPropertyChanged(nameof(IsNewRuleValid));
+        OnPropertyChanged(nameof(IsNewRuleValidationError));
         OnPropertyChanged(nameof(NewRuleValidationText));
         OnPropertyChanged(nameof(IsNewCategoryNameValid));
         OnPropertyChanged(nameof(NewCategoryValidationText));
@@ -404,6 +421,11 @@ public sealed partial class CategoryViewModel : ObservableObject
                 return;
             }
 
+            // 先取全库条目数作为进度分母；空库时用不确定模式，避免 0/0。
+            var total = await _mediaItems.CountAsync(null);
+            IsMatchProgressIndeterminate = total == 0;
+            MatchProgress = 0;
+
             var skip = 0;
 
             while (true)
@@ -419,7 +441,10 @@ public sealed partial class CategoryViewModel : ObservableObject
                     break;
                 }
 
-                var (report, results) = CategoryRuleEngine.MatchBatch(page, enabledRules);
+                // 规则匹配是纯 CPU 密集计算，留在 UI 线程会让整页等待期间界面无响应；
+                // 放到线程池执行，await 后仍回到 UI 线程更新状态。
+                var (report, results) = await Task.Run(
+                    () => CategoryRuleEngine.MatchBatch(page, enabledRules));
 
                 await _rules.ApplyMatchesAsync(results);
 
@@ -440,8 +465,19 @@ public sealed partial class CategoryViewModel : ObservableObject
                 }
 
                 skip += page.Count;
+                StatusText = $"匹配中：已处理 {processed} 项，命中 {matched} 项…";
+
+                if (total > 0)
+                {
+                    MatchProgress = Math.Min(100.0, (double)processed / total * 100);
+                }
+
+                // 批间让出 UI 线程与数据库写锁：连续推进会让输入与刷新迟迟得不到执行，
+                // 大库下表现为应用卡死。已到末页时无需空等。
+                await Task.Delay(MatchBatchInterval);
             }
 
+            MatchProgress = 100;
             StatusText = $"匹配完成：处理 {processed} 项，命中 {matched} 项。";
         }
         finally

@@ -48,8 +48,8 @@ public interface IThumbnailDiskCache
 /// 分桶：两级各取 2 个十六进制字符，共 256 × 256 = 65536 个叶目录；同一文件的全部档位聚在同一桶内，
 /// 删除与扫描的局部性好，代价是初始化必须递归枚举全部桶目录（后台任务，可接受）。
 /// 访问序：内存表每次命中都更新；磁盘侧以文件 LastWriteTimeUtc 作跨会话代理，按 <see cref="TouchThrottle"/>
-/// 节流回写，避免滚动浏览时的小 IO 洪峰。重启后经 <see cref="InitializeAsync"/> 扫描重建，
-/// 扫描完成前 <see cref="TryGetAsync"/> 按 miss 处理，首屏多走一次全量编码。
+/// 节流回写，避免滚动浏览时的小 IO 洪峰。重启后经 <see cref="InitializeAsync"/> 扫描重建；
+/// 扫描完成前 <see cref="TryGetAsync"/> 按路径哈希直接查盘，首屏无需等待桶目录枚举即可命中已有成品。
 /// 已知项：百万级条目时 LRU 内存表约占 150 MB，规模继续上涨需改紧凑存储。
 /// </remarks>
 public sealed class ThumbnailDiskCache : IThumbnailDiskCache
@@ -74,6 +74,12 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _evictionGate = new();
     private long _totalBytes;
+
+    /// <summary>
+    /// 初始化扫描是否完成。扫描期间内存表不完整，读路径按哈希直接查盘，
+    /// 避免重启后首屏因等待全量枚举而重复全量编码。
+    /// </summary>
+    private volatile bool _initialized;
 
     /// <summary>条目元数据。</summary>
     /// <param name="Size">条目文件字节数（含指纹头）。</param>
@@ -105,6 +111,8 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
 
                 // InitializeAsync 契约允许重复调用：先清空指数与账本再重建，
                 // 否则第二次调用会把同一批文件的大小重复累加，误判超容并驱逐有效条目。
+                // 覆盖期间一并按未初始化处理，读路径走直接查盘，不留查表空窗。
+                _initialized = false;
                 _entries.Clear();
                 _totalBytes = 0;
 
@@ -131,14 +139,25 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
                         }
 
                         // LastWriteTimeUtc 由命中时的节流 touch 维护，重启后即恢复访问序。
+                        // 此处不累加 _totalBytes：扫描期间 StoreAsync 可能并发 Upsert 记账，
+                        // 逐条累加会重复计数；扫描结束后从 _entries 统一求和。
                         _entries[Path.GetRelativePath(_directory, file)] = new Entry(info.Length, info.LastWriteTimeUtc);
-                        _totalBytes += info.Length;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
                         // 单个文件扫描失败不影响其余条目。
                     }
                 }
+
+                long total = 0;
+
+                foreach (var entry in _entries.Values)
+                {
+                    total += entry.Size;
+                }
+
+                _totalBytes = total;
+                _initialized = true;
 
                 return _entries.Count;
             },
@@ -152,11 +171,30 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
 
         var entryPath = GetEntryRelativePath(path, bucket);
 
-        if (!_entries.TryGetValue(entryPath, out _))
+        // 初始化完成后表即权威；扫描期间表不完整，按哈希直接查盘，
+        // 让重启后的首屏仍命中已有成品，不必等待全量桶目录枚举。
+        if (_initialized)
+        {
+            if (!_entries.ContainsKey(entryPath))
+            {
+                return null;
+            }
+        }
+        else if (!File.Exists(Path.Combine(_directory, entryPath)))
         {
             return null;
         }
 
+        return await TryReadEntryAsync(path, entryPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>读取并校验单个条目；初始化期间不改动账本，避免与扫描重建竞争。</summary>
+    /// <param name="path">源媒体文件完整路径。</param>
+    /// <param name="entryPath">条目相对路径。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    private async Task<byte[]?> TryReadEntryAsync(
+        string path, string entryPath, CancellationToken cancellationToken)
+    {
         byte[] bytes;
 
         try
@@ -170,20 +208,18 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
             return null;
         }
 
-        if (bytes.Length < HeaderLength)
+        if (bytes.Length < HeaderLength || !IsSourceUnchanged(path, bytes))
         {
+            // 源文件已编辑或条目损坏：旧缩略图不再可信，即时删除避免后续重复命中。
             Discard(entryPath);
             return null;
         }
 
-        if (!IsSourceUnchanged(path, bytes))
+        if (_initialized)
         {
-            // 源文件已编辑：旧缩略图不再可信，删除后由调用方重新编码写入。
-            Discard(entryPath);
-            return null;
+            RecordHit(entryPath);
         }
 
-        RecordHit(entryPath);
         return bytes[HeaderLength..];
     }
 
@@ -415,9 +451,10 @@ public sealed class ThumbnailDiskCache : IThumbnailDiskCache
     }
 
     /// <summary>删除失效条目并回收容量计数。</summary>
+    /// <remarks>扫描期间账本由 InitializeAsync 重建，此时只删文件不扣减，避免重复记账。</remarks>
     private void Discard(string entryPath)
     {
-        if (_entries.TryRemove(entryPath, out var entry))
+        if (_initialized && _entries.TryRemove(entryPath, out var entry))
         {
             lock (_evictionGate)
             {

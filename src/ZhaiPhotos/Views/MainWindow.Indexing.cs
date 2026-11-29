@@ -1,11 +1,14 @@
 /**
  * 主窗口代码后置——索引进度呈现（partial）。
- * 职责：把 SettingsViewModel 的索引状态映射到三处可见反馈——左栏「图库」项文案、
- *      图库页顶部的一行提示、任务栏按钮的不确定进度；索引结束全部复位。
- * 复用约定：进度文案统一取 SettingsViewModel.StatusText（与设置页同一来源、同一条扫描链路），
- *          不在此另立状态；索引无论从主窗口「添加文件夹」还是设置页「立即索引」发起都能覆盖。
+ * 职责：把 SettingsViewModel 的索引状态映射到两处可见反馈——左栏「图库」项文案
+ *      （含百分比进度）与任务栏按钮的不确定进度；索引结束全部复位。
+ *      不在图库页内容区插入条幅：进度直接跟在左栏标题后，避免遮挡浏览区域。
+ * 复用约定：进度文案与百分比统一取 SettingsViewModel（StatusText / IndexProgress /
+ *          IsIndexProgressIndeterminate，与设置页同一来源、同一条扫描链路），不在此另立状态；
+ *          索引无论从主窗口「添加文件夹」还是设置页「立即索引」发起都能覆盖。
  * 关键约束：任务栏属最佳努力，失败静默降级（见 TaskbarProgress），不得影响索引本身；
- *          左栏只改 Content 文本、不动 Tag 与 MenuItems，避免影响选中态与导航匹配。
+ *          左栏只改 Content 文本、不动 Tag 与 MenuItems，避免影响选中态与导航匹配；
+ *          总量未知时只显示「索引中」而不追加百分比，避免误导用户。
  */
 
 using System.ComponentModel;
@@ -16,7 +19,7 @@ namespace ZhaiPhotos.Views;
 
 public sealed partial class MainWindow
 {
-    /// <summary>「图库」导航项在索引期间的文案。</summary>
+    /// <summary>「图库」导航项在索引期间的文案；百分比由 ApplyGalleryIndexLabel 直接追加。</summary>
     private const string GalleryIndexingLabel = "图库 · 索引中";
 
     /// <summary>「图库」导航项的常态文案。</summary>
@@ -36,9 +39,12 @@ public sealed partial class MainWindow
                 ApplyIndexingState(_settings.IsIndexing);
                 break;
 
-            case nameof(SettingsViewModel.StatusText):
-                // 只在索引期间刷新文案：结束瞬间的最后一条状态（如「索引完成」）不再写进提示条。
-                _galleryPage.ShowIndexingStatus(_settings.IsIndexing, _settings.StatusText);
+            case nameof(SettingsViewModel.IndexProgress):
+                if (_settings.IsIndexing)
+                {
+                    ApplyGalleryIndexLabel();
+                }
+
                 break;
         }
     }
@@ -47,14 +53,27 @@ public sealed partial class MainWindow
     /// <param name="isIndexing">当前是否在索引。</param>
     private void ApplyIndexingState(bool isIndexing)
     {
-        GalleryNavItem.Content = isIndexing ? GalleryIndexingLabel : GalleryIdleLabel;
-        _galleryPage.ShowIndexingStatus(isIndexing, _settings.StatusText);
+        if (isIndexing)
+        {
+            ApplyGalleryIndexLabel();
+        }
+        else
+        {
+            GalleryNavItem.Content = GalleryIdleLabel;
+        }
+
         ApplyGalleryMenuState(isIndexing);
 
         // 窗口句柄在构造期可能尚未建立；GetWindowHandle 返回 0 时 TaskbarProgress 直接跳过。
         TaskbarProgress.SetIndeterminate(
             WinRT.Interop.WindowNative.GetWindowHandle(this),
             isIndexing);
+    }
+
+    /// <summary>刷新左栏「图库」文案：始终在「索引中」后追加当前进度百分比。</summary>
+    private void ApplyGalleryIndexLabel()
+    {
+        GalleryNavItem.Content = $"{GalleryIndexingLabel} {(int)Math.Round(_settings.IndexProgress)}%";
     }
 
     /// <summary>索引期间禁用「添加文件夹」菜单项。</summary>

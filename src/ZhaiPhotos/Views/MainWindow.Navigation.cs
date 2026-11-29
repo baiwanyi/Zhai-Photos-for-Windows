@@ -17,6 +17,7 @@ using System.IO;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using ZhaiPhotos.ViewModels;
 
 namespace ZhaiPhotos.Views;
@@ -61,6 +62,42 @@ public sealed partial class MainWindow
         NavigationView sender,
         NavigationViewItemCollapsedEventArgs args) =>
         TrackGalleryExpansion(args.CollapsedItemContainer, false);
+
+    /// <summary>
+    /// 图库子项列表空白处的右键：弹出图库行的「添加文件夹」菜单。
+    /// 命中具体导航项时不接管——图库行自身有 ContextFlyout，扫描源 / 子目录项有各自的右键菜单。
+    /// </summary>
+    private void OnNavigationRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        var point = e.GetPosition(NavigationViewControl);
+
+        // 只处理图库行以下的空白：其上方是其它分组，不应弹出添加文件夹。
+        var galleryTop = GalleryNavItem
+            .TransformToVisual(NavigationViewControl)
+            .TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+        var galleryBottom = galleryTop + GalleryNavItem.ActualHeight;
+
+        if (point.Y < galleryBottom || point.X > GalleryNavItem.ActualWidth)
+        {
+            return;
+        }
+
+        // 命中任意导航项时交给该项自己的菜单处理。
+        var elements = VisualTreeHelper.FindElementsInHostCoordinates(point, NavigationViewControl);
+
+        foreach (var element in elements)
+        {
+            if (element is NavigationViewItem)
+            {
+                return;
+            }
+        }
+
+        if (GalleryNavItem.ContextFlyout is MenuFlyout menu)
+        {
+            menu.ShowAt(NavigationViewControl, point);
+        }
+    }
 
     /// <summary>记录本次按下是否落在图库行右侧的展开箭头区，供展开切换判定来源。</summary>
     /// <param name="sender">事件源。</param>

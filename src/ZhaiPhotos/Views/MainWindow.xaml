@@ -75,7 +75,7 @@
                 <TextBlock
                     VerticalAlignment="Center"
                     Style="{StaticResource CaptionTextBlockStyle}"
-                    Text="ZHAIPHOTOS"/>
+                    Text="宅片"/>
             </StackPanel>
 
             <!--
@@ -220,6 +220,7 @@
             Collapsed="OnNavigationItemCollapsed"
             Expanding="OnNavigationItemExpanding"
             ItemInvoked="OnNavigationItemInvoked"
+            RightTapped="OnNavigationRightTapped"
             SelectionChanged="OnNavigationSelectionChanged">
             <controls:NavigationView.MenuItems>
                 <!-- 收藏夹：子项为「未分组 + 各收藏分组」，由 FavoriteGroupViewModel 动态重建；

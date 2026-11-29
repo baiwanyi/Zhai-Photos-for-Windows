@@ -166,13 +166,31 @@ public sealed class ThumbnailDiskCacheTests : IDisposable
     }
 
     [Fact]
-    public async Task 初始化前_按未命中处理()
+    public async Task 初始化前_按哈希直接查盘命中()
     {
         var cache = await CreateFilledCacheAsync();
         var fresh = CreateCache();
 
-        // 新实例尚未 InitializeAsync：表为空，直接 miss（启动期可接受的一次性退化）。
+        // 新实例尚未 InitializeAsync：内存表为空，但按路径哈希可直接查盘，
+        // 重启后首屏无需等待全量桶目录枚举即可命中已有成品。
+        var bytes = await fresh.TryGetAsync(_sourcePath, 256);
+
+        Assert.NotNull(bytes);
+        Assert.Equal(_payload, bytes);
+        GC.KeepAlive(cache);
+    }
+
+    [Fact]
+    public async Task 初始化前_直接查盘也校验源文件指纹()
+    {
+        var cache = await CreateFilledCacheAsync();
+        var fresh = CreateCache();
+
+        // 直接查盘不能绕过指纹校验：源文件编辑后旧条目仍须按 miss 处理。
+        File.SetLastWriteTimeUtc(_sourcePath, File.GetLastWriteTimeUtc(_sourcePath).AddMinutes(5));
+
         Assert.Null(await fresh.TryGetAsync(_sourcePath, 256));
+        GC.KeepAlive(cache);
     }
 
     [Fact]

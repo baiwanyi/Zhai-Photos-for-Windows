@@ -368,12 +368,18 @@ public sealed partial class MainWindow
         await _gallery.ReloadCommand.ExecuteAsync(null);
     }
 
+    /// <summary>
+    /// 复用的添加文件夹选择器。WinRT 选择器的构造含 COM 初始化，每次点击菜单现建会让窗口弹出迟一拍；
+    /// 首次调用后缓存，后续点击直接进入选取。
+    /// </summary>
+    private FolderPicker? _addMediaFolderPicker;
+
     /// <summary>左栏「图库」右键菜单 / Ctrl+I：选取文件夹后加入媒体库并自动索引，完成后刷新图库。</summary>
     private async Task AddMediaFolderAsync()
     {
         // 与设置页同一选择器方案：Windows App SDK 的 Picker 原生支持非打包应用，
-        // 构造传入 WindowId 即完成归属。
-        var picker = new FolderPicker(AppWindow.Id)
+        // 构造传入 WindowId 即完成归属。实例缓存复用，避免每次点击重新初始化。
+        var picker = _addMediaFolderPicker ??= new FolderPicker(AppWindow.Id)
         {
             SuggestedStartLocation = PickerLocationId.PicturesLibrary
         };
@@ -400,8 +406,9 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>右键菜单入口。</summary>
-    private void OnAddMediaFolderClick(object sender, RoutedEventArgs e) => _ = AddMediaFolderAsync();
+    /// <summary>右键菜单入口：延后一拍再弹选择器，让菜单关闭动画先行，避免两者争抢 UI 线程。</summary>
+    private void OnAddMediaFolderClick(object sender, RoutedEventArgs e) =>
+        DispatcherQueue.TryEnqueue(() => _ = AddMediaFolderAsync());
 
     /// <summary>窗口级快捷键：Ctrl+I 打开添加媒体文件夹的选择器。</summary>
     private void OnRootGridKeyDown(object sender, KeyRoutedEventArgs e)

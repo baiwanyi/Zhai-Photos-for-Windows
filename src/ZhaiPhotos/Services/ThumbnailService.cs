@@ -34,6 +34,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using ZhaiPhotos.Core.Models;
 using ZhaiPhotos.Core.Services;
+using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Media.Editing;
 using Windows.Storage;
@@ -102,6 +103,13 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
     public event Action<string>? ThumbnailEvicted;
     /// <summary>放大倍率上限：原图小于显示区时最多放大到该倍数，超过则保留原图。</summary>
     private const double MaxUpscaleFactor = 2.0;
+
+    /// <summary>
+    /// 有损缩略图的编码质量。BMP 虽省编码开销，但 512² 成品约 1 MB/条，2 GB 磁盘缓存只能装两千余条，
+    /// 滚动时反复全量重解码；JPEG 同尺寸约 30–80 KB，容量提升一个数量级，少量编码开销远低于省下的磁盘 IO。
+    /// PNG 源保留 alpha，仍用无损 PNG 编码，不受此值影响。
+    /// </summary>
+    private const float ThumbnailJpegQuality = 0.82f;
 
     /// <summary>
     /// 统一解码档位：小于该值的请求（128 / 256 等视图档位）也按该档位解码、缓存与落盘，
@@ -487,13 +495,23 @@ public sealed class ThumbnailService : IThumbnailService, IDisposable
             ColorManagementMode.ColorManageToSRgb);
 
         // BitmapImage 不能直接承载 SoftwareBitmap，故把降采样结果编码到内存再返回字节数组，
-        // 由调用方在 UI 线程转成 BitmapImage。JPEG 无 alpha 用 BMP（纯拷贝），其余用 PNG 保 alpha。
+        // 由调用方在 UI 线程转成 BitmapImage。JPEG 源无 alpha，按固定质量编码为 JPEG 以压缩体积；
+        // PNG 等带 alpha 的源仍用无损 PNG，避免透明通道被有损编码破坏。
         using var encoded = new InMemoryRandomAccessStream();
-        var encoder = await BitmapEncoder.CreateAsync(
-            decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId
-                ? BitmapEncoder.BmpEncoderId
-                : BitmapEncoder.PngEncoderId,
-            encoded);
+        BitmapEncoder encoder;
+
+        if (decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId)
+        {
+            var options = new BitmapPropertySet
+            {
+                { "ImageQuality", new BitmapTypedValue(ThumbnailJpegQuality, PropertyType.Single) }
+            };
+            encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, encoded, options);
+        }
+        else
+        {
+            encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, encoded);
+        }
 
         encoder.SetSoftwareBitmap(softwareBitmap);
         await encoder.FlushAsync();

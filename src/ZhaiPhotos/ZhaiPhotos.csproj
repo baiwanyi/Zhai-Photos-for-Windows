@@ -182,17 +182,18 @@
   </Target>
 
   <!--
-    构建版本戳：以构建时刻生成「当前版本.年月日时分秒」文本，写入 obj 下的生成文件供设置页「关于」区显示。
-    每次构建都刷新，使同一 1.0.0.0 程序集版本下的不同产物可被区分；版本号只在构建期确定，运行期恒定。
-    %22 转义引号、%3B 转义分号、%24 转义美元符号，保证 C# 源文件内容正确。
+    构建版本戳：以构建时刻生成「应用版本：1.0.年.月日.时分」文本，写入 obj 下的生成文件供设置页「关于」区显示。
+    年取两位、月日与时分各取四位（如 26.1129.1200），每次构建都刷新，使同一程序集版本下的
+    不同产物可被区分；1.0 为当前应用版本号，只在构建期确定，运行期恒定。
+    %22 转义引号、%3B 转义分号，保证 C# 源文件内容正确。
   -->
   <Target Name="GenerateBuildVersion"
           BeforeTargets="DesignTimeMarkupCompilationCT;MarkupCompilePass1;MarkupCompilePass2;BeforeCompile">
     <PropertyGroup>
-      <_BuildVersionStamp>$([System.DateTime]::Now.ToString('yyyyMMddHHmmss'))</_BuildVersionStamp>
+      <_BuildVersionStamp>$([System.DateTime]::Now.ToString('yy.MMdd.HHmm'))</_BuildVersionStamp>
     </PropertyGroup>
     <WriteLinesToFile File="$(IntermediateOutputPath)BuildVersion.g.cs"
-                      Lines="namespace ZhaiPhotos%3B internal static class BuildVersion { public const string Text = %22当前版本.$(_BuildVersionStamp)%22%3B }"
+                      Lines="namespace ZhaiPhotos%3B internal static class BuildVersion { public const string Text = %22应用版本：1.0.$(_BuildVersionStamp)%22%3B }"
                       Overwrite="true"
                       Encoding="utf-8"/>
     <ItemGroup>

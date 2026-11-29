@@ -428,30 +428,56 @@
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         Spacing="4">
-                        <TextBlock
-                            Style="{StaticResource BodyStrongTextBlockStyle}"
-                            Text="重新匹配"/>
+                        <!-- 匹配中：标题 / 指示器 / 进度文字同行，进度条独占下一行。 -->
                         <StackPanel
                             Orientation="Horizontal"
-                            Spacing="8">
+                            Spacing="8"
+                            Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                Style="{StaticResource BodyStrongTextBlockStyle}"
+                                Text="重新匹配"/>
                             <ProgressRing
                                 Width="16"
                                 Height="16"
-                                IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}"
-                                Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"/>
+                                IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}"/>
                             <TextBlock
                                 VerticalAlignment="Center"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Style="{StaticResource CaptionTextBlockStyle}"
                                 Text="{x:Bind ViewModel.StatusText, Mode=OneWay}"/>
                         </StackPanel>
+
+                        <!-- 常态：标题与状态文字分两行。 -->
+                        <StackPanel
+                            Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource InvertedBoolToVisibility}}">
+                            <TextBlock
+                                Style="{StaticResource BodyStrongTextBlockStyle}"
+                                Text="重新匹配"/>
+                            <TextBlock
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                Text="{x:Bind ViewModel.StatusText, Mode=OneWay}"/>
+                        </StackPanel>
+
+                        <!-- 进度条仅匹配期间可见；空库时以不确定模式显示，避免 0/0。
+                             右侧留 16 与「立即匹配」按钮拉开间距。 -->
+                        <ProgressBar
+                            Height="4"
+                            Margin="0,0,16,0"
+                            Maximum="100"
+                            IsIndeterminate="{x:Bind ViewModel.IsMatchProgressIndeterminate, Mode=OneWay}"
+                            Value="{x:Bind ViewModel.MatchProgress, Mode=OneWay}"
+                            Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"/>
                     </StackPanel>
 
+                    <!-- 匹配期间由 ApplyRulesCommand 的 CanExecute 自动禁用：
+                         视图模型在进入 / 退出匹配时都会 NotifyCanExecuteChanged，
+                         不必再单独绑 CanApplyRules 取反。 -->
                     <Button
                         Grid.Column="2"
                         VerticalAlignment="Center"
-                        Click="OnApplyRulesClick"
-                        IsEnabled="{x:Bind ViewModel.CanApplyRules, Mode=OneWay}"
+                        Command="{x:Bind ViewModel.ApplyRulesCommand}"
                         Content="立即匹配"/>
                 </Grid>
             </StackPanel>
@@ -483,6 +509,7 @@
         <Border
             x:Name="RuleFormPanel"
             Grid.Row="1"
+            MaxWidth="480"
             Visibility="Collapsed">
             <StackPanel Spacing="12">
                 <TextBox
@@ -521,11 +548,24 @@
                 </ComboBox>
                 <CheckBox Content="区分大小写"
                         IsChecked="{x:Bind ViewModel.NewRuleCaseSensitive, Mode=TwoWay}"/>
+                <!-- 校验提示按状态切换前景：错误标红、可用保持次级灰。
+                     两段文本共享同一来源，用 Visibility 互斥切换而非 Foreground 转换，避免新增转换器。
+                     MaxWidth 直接约束文本自身：ContentDialog 的内容测量给 StackPanel 的宽度近乎无限，
+                     只在 Border 上设上限仍会被超长错误串撑开，TextBlock 自带上限才会真正折行。 -->
                 <TextBlock
+                    MaxWidth="440"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Text="{x:Bind ViewModel.NewRuleValidationText, Mode=OneWay}"
-                    TextWrapping="Wrap"/>
+                    TextWrapping="Wrap"
+                    Visibility="{x:Bind ViewModel.IsNewRuleValidationError, Mode=OneWay, Converter={StaticResource InvertedBoolToVisibility}}"/>
+                <TextBlock
+                    MaxWidth="440"
+                    Foreground="{ThemeResource ZhaiPhotosDeleteForeground}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="{x:Bind ViewModel.NewRuleValidationText, Mode=OneWay}"
+                    TextWrapping="Wrap"
+                    Visibility="{x:Bind ViewModel.IsNewRuleValidationError, Mode=OneWay, Converter={StaticResource BoolToVisibility}}"/>
             </StackPanel>
         </Border>
     </Grid>
