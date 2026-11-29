@@ -1,0 +1,281 @@
+<!--
+    应用程序定义：集中管理应用级 XAML 资源，分区如下。
+      ① 合并字典：WinUI 控件资源（必需项）+ 自定义控件默认样式；
+      ② 主题字典：ZhaiPhotos* 自定义语义键（浅色 Default / 深色 Dark 各一套，随主题切换自动生效），
+        其中含对 TextControl 边框两条系统键的有意覆盖（值随主题，故置于主题字典内）；
+      ③ 共享样式：跨页面复用的自定义样式；
+      ④ 常量语义键：不随主题反转的固定配色；
+      ⑤ 系统键覆盖区：全应用唯一允许覆盖常量型系统键的位置，仅收有意偏离默认的键，
+        每条注明包内默认值与偏离理由；与默认同值的键一律不覆盖（先查包内 generic.xaml）。
+    关键约束：应用级顶层字典内严禁 StaticResource 重定向系统状态键——StaticResource 只在
+    启动主题下解析一次，主题切换后仍钉死旧主题值；
+    确需覆盖且取值随主题的系统键时，条目必须放入 ThemeDictionaries 对应字典内。
+-->
+<Application
+    x:Class="ZhaiPhotos.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls">
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <!-- ① 合并字典 -->
+            <ResourceDictionary.MergedDictionaries>
+                <!--
+                    WinUI 3 控件样式与主题资源，必需合并项。
+                    注意：不可设置 ControlsResourcesVersion 属性。
+                    该属性自 Windows App SDK 1.7 起才可用，在 1.6 上会触发 WMC0011「Unknown member」编译错误。
+                -->
+                <controls:XamlControlsResources/>
+
+                <!-- 自定义控件的默认样式（隐式 Style，作用于全应用）。 -->
+                <ResourceDictionary Source="Controls/ThumbnailPresenter.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+
+            <!--
+                ② 主题字典：ZhaiPhotos* 自定义语义键。
+                业务引用一律用 ThemeResource——StaticResource 加载时一次性查找、无法随主题切换。
+                颜色必须写 8 位 #AARRGGBB：只写 6 位没有 alpha 通道，等价于完全不透明。
+            -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <!-- 列表项蒙版 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosItemHover"
+                                     Color="#000000"/>
+                    <!-- 缩略图骨架屏：加载中的占位底色，取接近内容区的浅灰，避免加载完成时对比过强 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosSkeletonBrush"
+                                     Color="#F0F0F0"/>
+                    <!-- 浮在缩略图之上的时长角标：底色 + 文字色一对，均不随主题变化。
+                         压在图片内容之上，且角标底恒为半透明黑，故文字恒为白；
+                         若底色随主题反转（浅色主题下变浅灰），白字将不可读。
+                         不用系统 TextFillColorInverseBrush——它的语义正是「随主题反转」。
+                         两个主题取同值是有意为之，不是漏配。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosItemOverlayBrush"
+                                     Color="#80000000"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosItemOverlayForegroundBrush"
+                                     Color="#FFFFFF"/>
+                    <!-- 右键菜单只读信息项前景（大小/尺寸/日期/位置） -->
+                    <SolidColorBrush x:Key="ContextMenuInfoForeground"
+                                     Color="#6B6B6B"/>
+                    <!-- 内容区卡片：底色 80% 磨砂白压渐变背景，描边浅灰 35%（#59 ≈ 0x59/255）。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosContentCardBackground"
+                                     Color="#99FFFFFF"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosContentCardBorderBrush"
+                                     Color="#59CCCCCC"/>
+                    <!-- 窗口背景基调（线性光，实测参考图浅色窗口底色）：顶部冷蓝清透 → 中部过渡 → 底部微暖提亮；
+                         光晕层与深色一致转全透明，光感全部由线性渐变表达。 -->
+                    <LinearGradientBrush x:Key="ZhaiPhotosWallpaperGradient"
+                                         StartPoint="0,0"
+                                         EndPoint="0,1">
+                        <GradientStop Offset="0"
+                                      Color="#EDF5F9"/>
+                        <GradientStop Offset="0.45"
+                                      Color="#EEF4F9"/>
+                        <GradientStop Offset="1"
+                                      Color="#F0F3F9"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="ZhaiPhotosWallpaperGlow"
+                                     Color="#00FFFFFF"/>
+                    <!-- 按钮悬停 / 按下底色（语义键，供自定义模板按钮引用：标题栏设置按钮）。
+                         浅色 6% / 8% 黑，深色 10% / 15% 白——与 App.ApplyButtonHoverBrushes
+                         写入的系统键（ButtonBackground* / ToggleButtonBackground*，全应用
+                         默认模板按钮）保持同值同语义，色值唯一来源见 App.xaml.cs。
+                         注意：系统键 ButtonBackground* 在浅色下的覆盖不生效（Light 解析先命中
+                         框架合并字典后直接返回），故由代码直写，不在此定义死资源。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosButtonHoverBrush"
+                                     Color="#0F000000"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosButtonPressedBrush"
+                                     Color="#14000000"/>
+                    <!-- 删除语义前景：浅色底上柔和红过淡，改用更实的系统删除红；深色沿用柔和红。
+                         代码后置按 ActualTheme 从 ThemeDictionaries 取键。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosDeleteForeground"
+                                     Color="#C42B1C"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="ZhaiPhotosItemHover"
+                                     Color="#FFFFFF"/>
+                    <!-- 缩略图骨架屏：加载中的占位底色，深色主题下同取更浅的灰以与内容区区分 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosSkeletonBrush"
+                                     Color="#333333"/>
+                    <!-- 角标底与文字色：与 Default 同值，理由见上方 Default 字典中的同名键注释。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosItemOverlayBrush"
+                                     Color="#80000000"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosItemOverlayForegroundBrush"
+                                     Color="#FFFFFF"/>
+                    <!-- 右键菜单只读信息项前景（大小/尺寸/日期/位置） -->
+                    <SolidColorBrush x:Key="ContextMenuInfoForeground"
+                                     Color="#9A9A9A"/>
+                    <!-- 内容区卡片：60% 磨砂深灰压渐变背景（与浅色磨砂白同一思路），
+                         描边用 35% 白，与浅色的 35% 灰取同一 alpha 以保证两主题视觉权重对称
+                         （深色下更淡的白描边几乎不可见）。前景文字走主题资源自动反转。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosContentCardBackground"
+                                     Color="#66282828"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosContentCardBorderBrush"
+                                     Color="#59191919"/>
+                    <!-- 窗口背景基调（线性光，实测参考图深色窗口底色）：顶部冷蓝 → 中部沉黑 → 底部微暖，
+                         仅用线性渐变表达纵深感；光晕键保留但全透明——两主题共用同一模板结构，
+                         键缺失会致资源解析崩溃。 -->
+                    <LinearGradientBrush x:Key="ZhaiPhotosWallpaperGradient"
+                                         StartPoint="0,0"
+                                         EndPoint="0,1">
+                        <GradientStop Offset="0"
+                                      Color="#1B2225"/>
+                        <GradientStop Offset="0.45"
+                                      Color="#1D2124"/>
+                        <GradientStop Offset="1"
+                                      Color="#1E2023"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="ZhaiPhotosWallpaperGlow"
+                                     Color="#00FFFFFF"/>
+                    <!-- 与 Default 同对语义键：深色下用 10% / 15% 白（系统 Subtle 令牌仅 6% 白，
+                         叠在深色内容卡片上肉眼不可见，这正是「深色下没有悬停背景色」的根因）。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosButtonHoverBrush"
+                                     Color="#1AFFFFFF"/>
+                    <SolidColorBrush x:Key="ZhaiPhotosButtonPressedBrush"
+                                     Color="#26FFFFFF"/>
+                    <!-- 删除语义前景：深色底沿用柔和红（浅色为 #C42B1C，见 Default 字典）。 -->
+                    <SolidColorBrush x:Key="ZhaiPhotosDeleteForeground"
+                                     Color="#FF99A4"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- ③ 共享样式：跨页面复用的自定义样式，集中定义避免逐元素散落（规范 §6）。 -->
+
+            <!-- 设置页行级卡片统一样式：统一的纵向内边距与最小行高，各行基线一致。
+                 不约束列宽：每行右侧控件宽度天然不同（开关 / 下拉 / 输入框），
+                 强行拉齐反而破坏 Win11 的自然右对齐观感，故列定义写在每行内部。
+                 注：WinUI 3 的 Grid 支持 Padding（Panel 基类无此属性，此处依赖 WinUI 的实现）。
+                 应用：设置页媒体库各行、嵌入设置页的分类页三行。 -->
+            <Style x:Key="SettingsRowStyle"
+                   TargetType="Grid">
+                <Setter Property="Padding"
+                        Value="16,12"/>
+                <Setter Property="MinHeight"
+                        Value="60"/>
+            </Style>
+
+            <!-- 设置页行内图标：20px，与 BodyStrong + Caption 两行文字的视觉重心对齐。
+                 图标列总占位宽 36（20 图标 + 16 右边距），无图标的行须用同宽占位保持对齐。
+                 应用：同 SettingsRowStyle。 -->
+            <Style x:Key="SettingsRowIconStyle"
+                   TargetType="FontIcon">
+                <Setter Property="FontFamily"
+                        Value="{ThemeResource SymbolThemeFontFamily}"/>
+                <Setter Property="FontSize"
+                        Value="20"/>
+                <Setter Property="Margin"
+                        Value="0,0,16,0"/>
+                <Setter Property="VerticalAlignment"
+                        Value="Center"/>
+            </Style>
+
+            <!-- 右键菜单只读信息项：限制最大宽度，避免长路径撑开菜单。
+                 应用：图库页右键菜单只读项（代码后置按 key 取用，见 GalleryPage.xaml.cs）。 -->
+            <Style x:Key="ReadOnlyMenuItemStyle"
+                   TargetType="MenuFlyoutItem">
+                <Setter Property="MaxWidth"
+                        Value="320"/>
+            </Style>
+
+            <!-- 页头图标：28px 与页头标题字号对齐。
+                 应用：图库页、设置页的页头。 -->
+            <Style x:Key="PageHeaderIconStyle"
+                   TargetType="FontIcon">
+                <Setter Property="FontSize"
+                        Value="28"/>
+                <Setter Property="FontFamily"
+                        Value="{ThemeResource SymbolThemeFontFamily}"/>
+                <Setter Property="VerticalAlignment"
+                        Value="Center"/>
+            </Style>
+
+            <!-- 正文中号 16px：Fluent 排版阶梯在 14（Body）与 18（BodyLarge）之间缺档，补这一档。
+                 应用：图库页底部删除通知条。 -->
+            <Style x:Key="BodyMediumTextBlockStyle"
+                   TargetType="TextBlock">
+                <Setter Property="FontSize"
+                        Value="16"/>
+            </Style>
+
+            <!-- 图标按钮公共内核：常态透明底 + 无边框 + 圆角 4。
+                 只作基类被继承，不直接使用；常态背景必须写在 Style Setter，写成元素本地值会压掉 hover 反馈。
+                 应用：供 ViewerToolButtonStyle、图库页工具栏与条目收藏按钮、短片页覆盖层按钮继承。 -->
+            <Style x:Key="ZhaiPhotosIconButtonBaseStyle"
+                   TargetType="ButtonBase">
+                <Setter Property="Background"
+                        Value="Transparent"/>
+                <Setter Property="BorderThickness"
+                        Value="0"/>
+                <Setter Property="CornerRadius"
+                        Value="4"/>
+            </Style>
+
+            <!-- 查看器浮动工具栏按钮：40×36 紧凑排列，图标恒白（舞台恒暗不随主题反转）。
+                 TargetType 取 ButtonBase，Button 与 ToggleButton 共用。
+                 应用：图片查看器页、幻灯片放映页的工具栏。 -->
+            <Style x:Key="ViewerToolButtonStyle"
+                   BasedOn="{StaticResource ZhaiPhotosIconButtonBaseStyle}"
+                   TargetType="ButtonBase">
+                <Setter Property="Width"
+                        Value="40"/>
+                <Setter Property="Height"
+                        Value="36"/>
+                <Setter Property="Padding"
+                        Value="0"/>
+                <Setter Property="Foreground"
+                        Value="#FFFFFF"/>
+                <Setter Property="HorizontalContentAlignment"
+                        Value="Center"/>
+                <Setter Property="VerticalContentAlignment"
+                        Value="Center"/>
+            </Style>
+
+            <!-- ④ 常量语义键：不随主题反转的固定配色，置于主题字典之外是有意为之。 -->
+
+            <!-- 播放态卡片底色：纯黑不透明，与播放器页的舞台底色一致——
+                 电影模式下的舞台恒为黑，不随主题反转。
+                 播放态由代码后置覆盖到内容卡片上，退出播放时 ClearValue 回落到 Style 初值。 -->
+            <SolidColorBrush x:Key="ZhaiPhotosPlayerCardBackground"
+                             Color="#FF000000"/>
+
+            <!--
+                ⑤ 系统键覆盖区：仅收「常量取值、有意偏离默认」的系统键。
+                通用原则：覆盖前先查包内 generic.xaml（microsoft.windowsappsdk.winui/<版本>/
+                lib/net6.0-windows10.0.17763.0/Microsoft.WinUI/Themes/generic.xaml）核实默认值，
+                与默认同值不覆盖；取值随主题的键放主题字典（见 ②），不放此处。
+            -->
+
+            <!-- 导航栏与内容区背景转透明：让主窗口根布局底层的背景图透出。
+                 仍按 NavigationView 模板的真实绑定设置，勿凭文档想当然：
+                   ① 左栏 Pane 与内容并排时（VisualState PaneNotOverlaying），PaneBackground 被
+                      显式改为 NavigationViewExpandedPaneBackground，故只改 DefaultPaneBackground
+                      在最常见的并排形态下完全无效。但 Expanded/Top 两键的默认值本就是
+                      SolidBackgroundFillColorTransparent（2.3.6 包内 generic.xaml 1580/1582 行，
+                      透明 Color），无需覆盖，已回归默认。
+                   ② 内容区底色由 ContentGrid 的 NavigationViewContentBackground 提供，
+                      默认 LayerFillColorDefaultBrush（2455 行，半透明层色）会挡背景图，须转透明；
+                      SplitView.Background（TemplateBinding 到 NavigationView 的 Background）
+                      则是其下的底层，同样转透明，避免背景图被这层挡住。
+                 NavigationViewPaneBackground / NavigationViewBackground 是死键，不要登记。 -->
+            <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground"
+                             Color="Transparent"/>
+            <SolidColorBrush x:Key="NavigationViewContentBackground"
+                             Color="Transparent"/>
+
+            <!-- 内容区圆角归零：默认 8,0,0,0（32472 行）只对左上角做圆角，但它同时会对内容网格
+                 施加圆角裁切，内容区卡片的阴影扩散到网格边界外时会被切掉一角。
+                 卡片自身的圆角由卡片自己声明。 -->
+            <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
+
+            <!-- 导航栏边框归零：左栏 Pane 与内容区之间不要任何分割线。
+                   ① NavigationViewBorderThickness：RootSplitView 的外框（默认 1，四边，32447 行）。
+                   ② NavigationViewContentGridBorderThickness：内容区边框（默认 1,1,0,0，32443 行），
+                      其中「左 1」正是 Pane 与内容区之间那条竖线。
+                 不要把 NavigationViewItemSeparatorForeground 改成透明画刷——那支画笔还被
+                 Top 模式的 SeparatorLine 等元素复用，会误伤。 -->
+            <Thickness x:Key="NavigationViewBorderThickness">0</Thickness>
+            <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+        </ResourceDictionary>
+    </Application.Resources>
+
+</Application>

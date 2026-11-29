@@ -12,7 +12,7 @@ param()
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$web = Join-Path $root 'src\Pixbian.WebServer\Web'
+$web = Join-Path $root 'src\ZhaiPhotos.WebServer\Web'
 
 $pnpm = Get-Command pnpm -ErrorAction SilentlyContinue
 if (-not $pnpm) {
@@ -35,4 +35,4 @@ finally {
     Pop-Location
 }
 
-Write-Host '前端产物已生成：src\Pixbian.WebServer\Web\dist（须随代码一并提交）。'
+Write-Host '前端产物已生成：src\ZhaiPhotos.WebServer\Web\dist（须随代码一并提交）。'

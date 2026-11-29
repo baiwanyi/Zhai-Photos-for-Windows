@@ -1,0 +1,21 @@
+{
+  "name": "zhaiphotos-webserver-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "宅片（Zhai Photos）局域网 Web 前端：Tailwind 样式与 lucide 图标子集的构建入口，产物落在 dist 并嵌入程序集。",
+  "type": "module",
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/styles.css -o ./dist/app.css --minify",
+    "build:icons": "node ./tools/build-icons.mjs",
+    "build:assets": "node ./tools/build-assets.mjs",
+    "build:html": "node ./tools/build-html.mjs",
+    "build:js": "node ./tools/build-js.mjs",
+    "build": "pnpm run build:icons && pnpm run build:assets && pnpm run build:css && pnpm run build:html && pnpm run build:js",
+    "preview": "node ./tools/preview.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "lucide-static": "^1.82.0",
+    "tailwindcss": "^4.3.5"
+  }
+}

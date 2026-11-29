@@ -5,20 +5,20 @@
 > 2026-09-10 十分：拆出界面与渲染分册，恢复本文可完整注入。
 
 ## 项目与开发环境
-- Pixbian：WinUI 3 本地相册浏览器。WASDK 2.4.0 元包（WinUI 实为 2.3.6）+ `net10.0-windows10.0.26100.0`（最低 17763，LangVersion 13）。测试基线 356。
+- ZhaiPhotos：WinUI 3 本地相册浏览器。WASDK 2.4.0 元包（WinUI 实为 2.3.6）+ `net10.0-windows10.0.26100.0`（最低 17763，LangVersion 13）。测试基线 356。
 - `dotnet` 用 `C:\Program Files\dotnet\dotnet.exe`；缩进 4 空格；文件首部 3–8 行中文模块说明；构建必带 `-warnaserror`（普通构建只报警告会掩盖 CI 红，改测试/WebServer 后须 `-c Release -warnaserror` 复验）。
 - 硬件：C SSD；D 机械盘（媒体库 `D:\Downloads\*`，余量长期偏低，查「慢/卡」先看余量）。
-- 一键脚本用「显式 build + Start-Process」两段式（OneDrive 工作区产物落盘可能被锁）；构建前确认应用未运行（MSB3026）；加 RID 后产物落 `win-x64\` → 「改动没生效」先看 `(Get-Process Pixbian).Path`。
+- 一键脚本用「显式 build + Start-Process」两段式（OneDrive 工作区产物落盘可能被锁）；构建前确认应用未运行（MSB3026）；加 RID 后产物落 `win-x64\` → 「改动没生效」先看 `(Get-Process ZhaiPhotos).Path`。
 - 终端：含中文命令会语法错误/乱码 → 中文 commit 用 `git commit -F <UTF-8 文件>`；含中文 `.ps1` 须 UTF-8 with BOM，改后须校验 BOM 与 Parser 语法；诊断脚本放 `C:\Temp\`。
 - PowerShell 陷阱：`@($null).Count -eq 1`（判空须过滤 `$null`）；`New-Object T (a,b)` 被当数组参数 → 用 `[T]::new()`；函数返回 `byte[]` 会被流展开成 `object[]` → 调用处须 `[byte[]](...)` 强转，否则重载解析失败**静默不写任何字节**。
 - 工具事实：WAL 库用 `SqliteOpenMode.ReadWrite` 可与运行中应用并发读；`search_content` 的 glob 不支持 `!` 取反；查 MSBuild 属性 `dotnet msbuild x.csproj -getProperty:名`；读中文 md 行数用 `-Encoding UTF8` + `.Count`（`Measure-Object -Line` 会少算）。
 - Python 3.14 + Pillow 12（无 numpy / ImageMagick / SVG 光栅化）；Pillow 12 无 `ImageChops.divide` → 含 alpha 缩放走「预乘 → Lanczos → 反预乘」；验证 ICO 用 Win32 `LoadImage(IMAGE_ICON)`，不用 `System.Drawing.Icon`。
 - **MVVM Toolkit 8.4.0 的 `[ObservableProperty]` partial property 形式仅 `LangVersion=preview` 下生成实现** → `13.0`/`14.0` 报 CS9248；项目保留字段版 + `NoWarn;MVVMTK0045`。诊断：`-p:EmitCompilerGeneratedFiles=true`。
 - 按行号批量改多区间必须降序；机械重排优先整文件重写；NuGet 审计用 `WarningsNotAsErrors` 豁免 NU19xx。
-- 稀疏包文件关联：显示名是**关联级**属性 → 每个扩展名要有各自名称（「JPG 文件」）就必须各写一条 `uap:FileTypeAssociation`；`Name` 仅允许字母数字与句点且须全局唯一（用 `pixbian.image.jpg` 形式）；Logo 可跨关联复用同一图标。清单改动后用 `MakeAppx pack /nv` 试打包即可校验 schema，无需签名或管理员。
+- 稀疏包文件关联：显示名是**关联级**属性 → 每个扩展名要有各自名称（「JPG 文件」）就必须各写一条 `uap:FileTypeAssociation`；`Name` 仅允许字母数字与句点且须全局唯一（用 `zhaiphotos.image.jpg` 形式）；Logo 可跨关联复用同一图标。清单改动后用 `MakeAppx pack /nv` 试打包即可校验 schema，无需签名或管理员。
 
 ## 分层与协作规范
-- Core 最底层、零项目引用、纯 `net10.0`；Data/Imaging/Media/WebServer 单向引用 Core，UI 引用全部；跨层数据走 `Pixbian.Core.Models`。
+- Core 最底层、零项目引用、纯 `net10.0`；Data/Imaging/Media/WebServer 单向引用 Core，UI 引用全部；跨层数据走 `ZhaiPhotos.Core.Models`。
 - Core 禁用 WIC / `Windows.Graphics.Imaging`（绑 windows TFM 会破坏 Core.Tests）→ Core 定抽象 + UI 注入实现；FFmpegInteropX 只被 UI 引用 → 复用解码策略的工厂只能在 UI 层。
 - 页面需要主窗口时经 `App.Services` 按需解析，不要注入（窗口持有页面 → 循环依赖）。查看三条平行链路：双击图片 → ImageViewerWindow、双击视频 → 主窗口播放态、幻灯片 → SlideShowWindow；轻量预览下图片且主窗口未建时直开查看器窗口（关闭走 `Environment.Exit(0)`），视频仍须走主窗口。
 - 敏感信息禁止硬编码；API 响应 DTO 白名单；日志脱敏（WinRT 异常记 HResult）；禁用 `Trace.WriteLine`（一律 `AppLog`）。

@@ -1,6 +1,6 @@
-# Pixbian WinUI 3 界面设计规范
+# ZhaiPhotos WinUI 3 界面设计规范
 
-> 本规范依据微软官方 Fluent Design / WinUI 3 设计指南（Fluent 2 体系）编写，并结合 Pixbian 项目既有实践沉淀，作为全部 UI 开发与代码评审的**强制基线**。
+> 本规范依据微软官方 Fluent Design / WinUI 3 设计指南（Fluent 2 体系）编写，并结合 ZhaiPhotos 项目既有实践沉淀，作为全部 UI 开发与代码评审的**强制基线**。
 > 凡标注「实测」的数值，均取自本机 Windows App SDK 内置 WinUI 主题字典 `generic.xaml`（检索方法见附录 A）；其余数值来自微软官方设计文档。
 > 适配基线：Windows App SDK 2.4.0 / .NET 8 / 最低 OS 17763（Win10 1809），x64 + ARM64。
 
@@ -134,7 +134,7 @@
 
 ### 4.6 自定义半透明画刷与 Alpha 对照表
 
-主题资源未提供合适半透明色时，允许在 `App.xaml` **顶层、主题字典之外**定义项目自有画刷（见 `PixbianContentCardBackground` / `PixbianContentCardBorderBrush`）。这不违反 §4.1 的「禁止硬编码」——该规则针对**元素上直接写色值**，集中定义的资源属白名单。
+主题资源未提供合适半透明色时，允许在 `App.xaml` **顶层、主题字典之外**定义项目自有画刷（见 `ZhaiPhotosContentCardBackground` / `ZhaiPhotosContentCardBorderBrush`）。这不违反 §4.1 的「禁止硬编码」——该规则针对**元素上直接写色值**，集中定义的资源属白名单。
 
 - 【必须】颜色一律写 **8 位 `#AARRGGBB`**：前两位为 alpha。只写 6 位 `#RRGGBB` **没有 alpha 通道，等价于完全不透明**（实测踩坑：误写 `#CCCCCC` 当「80% 灰」，结果不透明）。
 - 【推荐】alpha 取 5% 的整数倍，便于跨页面复用与视觉对齐。
@@ -153,9 +153,9 @@
 
 ```xml
 <!-- 内容卡片底色：80% 白（磨砂感，压在背景图上） -->
-<SolidColorBrush x:Key="PixbianContentCardBackground" Color="#CCFFFFFF"/>
+<SolidColorBrush x:Key="ZhaiPhotosContentCardBackground" Color="#CCFFFFFF"/>
 <!-- 内容卡片描边：50% 浅灰 -->
-<SolidColorBrush x:Key="PixbianContentCardBorderBrush" Color="#80CCCCCC"/>
+<SolidColorBrush x:Key="ZhaiPhotosContentCardBorderBrush" Color="#80CCCCCC"/>
 ```
 
 ---
@@ -280,7 +280,7 @@
 
 ---
 
-## 12. Pixbian 项目专属约定
+## 12. ZhaiPhotos 项目专属约定
 
 以下条目为项目实战结论，与官方规范同等效力：
 

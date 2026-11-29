@@ -1,6 +1,6 @@
-# Pixbian
+# 宅片（Zhai Photos）
 
-基于 **WinUI 3** 与 **Windows App SDK 2.4** 的本地相册浏览器，定位为 Windows 照片应用的轻量替代品：为散落在磁盘各处的照片与视频建立本地索引，提供自适应排版的浏览、查看、播放、分类与局域网访问。
+宅片是基于 **WinUI 3** 与 **Windows App SDK 2.4** 的本地相册浏览器，定位为 Windows 照片应用的轻量替代品：为散落在磁盘各处的照片与视频建立本地索引，提供自适应排版的浏览、查看、播放、分类与局域网访问。项目标识为 `zhaiphotos`。
 
 **设计原则：本地优先。** 索引数据库、缩略图、设置与日志全部留在本机，不依赖任何云端服务，不上传任何数据。
 
@@ -34,9 +34,9 @@
 | Microsoft.Extensions.(\*) | 8.0.x | 依赖注入、内存缓存、日志抽象 |
 | xunit + Microsoft.NET.Test.Sdk | 2.9.2 / 17.11.1 | 单元测试 |
 
-> **关于 WASDK 2.4 的新 API**：本项目目前**未使用** 2.4 引入的触觉反馈（`Windows.Devices.Haptics`）与 LanguageModel 相关能力，2.4 在此主要作为稳定的运行时与 XAML 编译器基线。其元包连带引入的 AI/ML 原生库（ONNX Runtime 约 21 MB、DirectML 约 18 MB）已在 `Pixbian.csproj` 中以 `ExcludeAssets="native"` 剔除，产物不含这两者；后续若要启用 AI/ML 能力，须先移除该排除项并重新评估 Win10 1809 兼容目标。
+> **关于 WASDK 2.4 的新 API**：本项目目前**未使用** 2.4 引入的触觉反馈（`Windows.Devices.Haptics`）与 LanguageModel 相关能力，2.4 在此主要作为稳定的运行时与 XAML 编译器基线。其元包连带引入的 AI/ML 原生库（ONNX Runtime 约 21 MB、DirectML 约 18 MB）已在 `ZhaiPhotos.csproj` 中以 `ExcludeAssets="native"` 剔除，产物不含这两者；后续若要启用 AI/ML 能力，须先移除该排除项并重新评估 Win10 1809 兼容目标。
 
-> **关于 FFmpeg**：**已引入**（`FFmpegInteropX 2.1.0.81200`，仅 `Pixbian` 界面层引用）。`Pixbian.Media` 仍只基于系统解码器（`VideoProperties` + `MediaSource`/`MediaPlayer`）读取元数据、不引用 FFmpeg；播放路径在系统解码不可用时回退 FFmpeg 软解，随包分发 `avcodec` / `avformat` / `avutil` 等原生库，因此**分发体积与 LGPL 义务须按第三方许可声明处理**；MKV 等容器能否硬解仍取决于系统解码器。
+> **关于 FFmpeg**：**已引入**（`FFmpegInteropX 2.1.0.81200`，仅 `ZhaiPhotos` 界面层引用）。`ZhaiPhotos.Media` 仍只基于系统解码器（`VideoProperties` + `MediaSource`/`MediaPlayer`）读取元数据、不引用 FFmpeg；播放路径在系统解码不可用时回退 FFmpeg 软解，随包分发 `avcodec` / `avformat` / `avutil` 等原生库，因此**分发体积与 LGPL 义务须按第三方许可声明处理**；MKV 等容器能否硬解仍取决于系统解码器。
 
 > **关于依赖安全**：CI 设有独立的依赖漏洞门禁（解析 `dotnet list package --vulnerable` 的结果），构建警告提升为错误**不足以**拦截漏洞包——NuGet 审计告警只在还原阶段产生，还原完成后构建不会重放。
 
@@ -68,27 +68,27 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Install-Toolchain.ps1
 
 ```powershell
 # 1. 获取源码
-git clone <仓库地址> pixbian
-cd pixbian
+git clone <仓库地址> zhaiphotos
+cd zhaiphotos
 
 # 2. 还原依赖
 dotnet restore
 
 # 3. 运行（首次编译约 1–3 分钟）
-dotnet run --project src/Pixbian -c Debug
+dotnet run --project src/ZhaiPhotos -c Debug
 ```
 
 其他常用命令：
 
 ```powershell
 # 一键构建并独立启动（不占用终端）
-.\scripts\Build-Pixbian.ps1   # 或 .\scripts\Build-Pixbian.ps1 -Configuration Release
+.\scripts\Build-ZhaiPhotos.ps1   # 或 .\scripts\Build-ZhaiPhotos.ps1 -Configuration Release
 
 # 运行全部测试
 dotnet test -c Debug
 
 # 发布 Release（x64，非打包自包含）
-dotnet publish src/Pixbian -c Release -p:Platform=x64 -o artifacts\win-x64
+dotnet publish src/ZhaiPhotos -c Release -p:Platform=x64 -o artifacts\win-x64
 
 # 构建 ARM64
 dotnet build -c Release -p:Platform=ARM64
@@ -98,7 +98,7 @@ dotnet build -c Release -p:Platform=ARM64
 
 ### 局域网 Web 前端（Tailwind + lucide）
 
-浏览器端页面源码位于 `src/Pixbian.WebServer/Web/src`：样式由 Tailwind v4 编译，图标从 lucide 取子集生成
+浏览器端页面源码位于 `src/ZhaiPhotos.WebServer/Web/src`：样式由 Tailwind v4 编译，图标从 lucide 取子集生成
 sprite。产物 `Web/dist` 作为嵌入资源打进程序集并**随仓库提交**，因此日常开发、构建与 CI 都不需要 Node：
 
 ```powershell
@@ -113,16 +113,16 @@ sprite。产物 `Web/dist` 作为嵌入资源打进程序集并**随仓库提交
 
 | 场景 | 做法 |
 |---|---|
-| 只调样式与交互 | `pnpm --dir src/Pixbian.WebServer/Web run preview`，访问 `http://localhost:5173/` |
-| 前端热更新，不等 .NET 构建 | 设 `PIXBIAN_WEB_DEV_ASSETS=1` 后启动应用（**仅 Debug 构建生效**），改 `Web/dist` 后刷新浏览器 |
+| 只调样式与交互 | `pnpm --dir src/ZhaiPhotos.WebServer/Web run preview`，访问 `http://localhost:5173/` |
+| 前端热更新，不等 .NET 构建 | 设 `ZHAIPHOTOS_WEB_DEV_ASSETS=1` 后启动应用（**仅 Debug 构建生效**），改 `Web/dist` 后刷新浏览器 |
 | 核对真实行为（鉴权、CSP、Range） | 应用内「设置 → 局域网访问」开启后访问 `:8756` |
 
 `preview` 启动时会先重建一次产物，运行中改 `Web/src` 会自动重建（150ms 防抖、构建串行），刷新浏览器即可；
-设 `PIXBIAN_PREVIEW_NO_BUILD=1` 可跳过自动构建、只看现有产物。
+设 `ZHAIPHOTOS_PREVIEW_NO_BUILD=1` 可跳过自动构建、只看现有产物。
 
-预览服务器优先读取 `src/Pixbian.WebServer/Web/src/images` 下的本地图片与视频（支持 Range，视频可拖进度条），
+预览服务器优先读取 `src/ZhaiPhotos.WebServer/Web/src/images` 下的本地图片与视频（支持 Range，视频可拖进度条），
 把素材放进去即可用真实文件核对网格与查看器；该目录内容不入库，目录为空时回落到合成数据。
-预览不实现鉴权与 CSP，加 `PIXBIAN_PREVIEW_REQUIRE_LOGIN=1` 可模拟需要密码的场景。
+预览不实现鉴权与 CSP，加 `ZHAIPHOTOS_PREVIEW_REQUIRE_LOGIN=1` 可模拟需要密码的场景。
 行为结论一律以真实服务为准。
 
 手机端可在浏览器菜单里选「添加到主屏幕」：页面带 `manifest.webmanifest`（`display: standalone`）与
@@ -143,13 +143,13 @@ sprite。产物 `Web/dist` 作为嵌入资源打进程序集并**随仓库提交
 ## 项目结构
 
 ```
-pixbian/
+zhaiphotos/
 ├── Directory.Build.props      语言 / 平台 / 包版本集中管理，含 VS 与 PRI 任务路径解析
 ├── global.json                锁定 .NET 10 SDK
-├── Pixbian.sln
+├── ZhaiPhotos.sln
 ├── scripts/                   开发者辅助脚本
-│   ├── Build-Pixbian.ps1      一键构建并独立启动
-│   ├── Register-Pixbian.ps1   发布、自签证书打包并注册稀疏包
+│   ├── Build-ZhaiPhotos.ps1      一键构建并独立启动
+│   ├── Register-ZhaiPhotos.ps1   发布、自签证书打包并注册稀疏包
 │   ├── Install-Toolchain.ps1  工具链一键安装
 │   └── New-AppIcon.ps1        由 Assets/app-icon.png 生成多尺寸 ICO 与包徽标
 ├── docs/
@@ -158,25 +158,25 @@ pixbian/
 │   ├── THIRD-PARTY-NOTICES.md 第三方许可声明
 │   └── *.html                 图标与颜色速查表
 └── src/
-    ├── Pixbian/               WinUI 3 界面层（Views / ViewModels / Controls / Services）
-    ├── Pixbian.Core/          领域层：模型、索引、分类引擎、路径安全（net10.0）
-    ├── Pixbian.Data/          SQLite 仓储与 Schema 迁移（net10.0）
-    ├── Pixbian.Imaging/       WIC 解码、EXIF 读取、非破坏性编辑
-    ├── Pixbian.Media/         视频元数据读取（系统 API）
-    ├── Pixbian.WebServer/     局域网 HTTP 服务（net10.0）
+    ├── ZhaiPhotos/               WinUI 3 界面层（Views / ViewModels / Controls / Services）
+    ├── ZhaiPhotos.Core/          领域层：模型、索引、分类引擎、路径安全（net10.0）
+    ├── ZhaiPhotos.Data/          SQLite 仓储与 Schema 迁移（net10.0）
+    ├── ZhaiPhotos.Imaging/       WIC 解码、EXIF 读取、非破坏性编辑
+    ├── ZhaiPhotos.Media/         视频元数据读取（系统 API）
+    ├── ZhaiPhotos.WebServer/     局域网 HTTP 服务（net10.0）
     └── *.Tests/               xunit 单元测试（Core / Imaging / WebServer / UI）
 ```
 
 **分层依赖（强制）**
 
 ```
-Pixbian  →  Core / Data / Imaging / Media / WebServer
+ZhaiPhotos  →  Core / Data / Imaging / Media / WebServer
 Data       →  Core
 Imaging / Media / WebServer  →  Core（彼此之间不相互依赖）
 Core       →  仅 .NET BCL
 ```
 
-跨层数据交换统一使用 `Pixbian.Core.Models` 中的模型，禁止向上泄漏 `SqliteDataReader` 等基础设施类型；`Pixbian.Core` 保持纯 `net10.0`，不得引用任何 WinRT / WIC API。
+跨层数据交换统一使用 `ZhaiPhotos.Core.Models` 中的模型，禁止向上泄漏 `SqliteDataReader` 等基础设施类型；`ZhaiPhotos.Core` 保持纯 `net10.0`，不得引用任何 WinRT / WIC API。
 
 ---
 
@@ -191,7 +191,7 @@ Core       →  仅 .NET BCL
 | 收藏 | 收藏 / 取消收藏；自建收藏分组（分组与条目多对多），「未分组」为查询语义而非一条记录 |
 | 索引 | 添加 / 移除扫描源；全量扫描与前缀对账自动清理失效条目；尺寸与时长由后台任务分批回填；扫描源目录不存在时左栏子项灰显禁用 |
 | 缺失标记 | 文件被移动或删除后，条目显示占位图标 + 文件名 + 完整路径（文本按格子尺寸自适应），并提供「从图库移除记录」清理入口（仅删索引、不动文件） |
-| 备份与同步 | 用户数据导出 / 导入（单个 JSON 数据包，跨机迁移，导入支持路径前缀重映射）；同步到 OneDrive 的「应用 / Pixbian」（成对写出数据包与整库快照，手动 / 每天 / 每周 / 每月，启动时检查并补做错过的周期）；索引库整库快照与还原（`VACUUM INTO`，同机灾备）；文件名统一为 `backup-pixbian-userdata|index-<时间戳>.json|db` |
+| 备份与同步 | 用户数据导出 / 导入（单个 JSON 数据包，跨机迁移，导入支持路径前缀重映射）；同步到 OneDrive 的「应用 / ZhaiPhotos」（成对写出数据包与整库快照，手动 / 每天 / 每周 / 每月，启动时检查并补做错过的周期）；索引库整库快照与还原（`VACUUM INTO`，同机灾备）；文件名统一为 `backup-zhaiphotos-userdata|index-<时间戳>.json|db` |
 | 局域网 | 内置 HTTP 服务，浏览器浏览与流式播放；密码保护、只读、IP 限流；可指定监听网卡收敛暴露面（**明文 HTTP，仅限可信专用网络**，见[安全前提](docs/局域网共享安全前提.md)） |
 | 操作 | 多选批量收藏 / 删除 / 重命名；删除走回收站（可还原），或仅从索引移除 |
 | 界面 | 自定义标题栏、全窗口背景图 + 玻璃卡片、深浅主题跟随系统 |
@@ -223,7 +223,7 @@ Core       →  仅 .NET BCL
 
 **数据模型。** `media_items`（路径唯一键）、`library_folders`、`categories`、`category_rules`（外键级联删除）、`tags`、`media_tags`；时间以 ISO8601 文本存 UTC，布尔与枚举存整数。Schema 以 `PRAGMA user_version` 版本化迁移，已发布脚本禁止修改。
 
-**数据备份。** 用户数据（收藏与评分、收藏分组、分类与规则、扫描源、音乐目录）导出为单个 JSON 数据包：条目一律以 `media_items.path` 为业务键、分类与分组按名称互引——自增主键在换机或重建索引后必然变化，不能作跨库标识。导入为「合并、导入文件为准」：收藏取并集、评分只升不降、分组成员与扫描源 `INSERT OR IGNORE` 保证幂等，整体落在**单事务**内；入口设四道闸门（格式与版本校验、64 MB 大小上限、规则正则经 `ValidatePattern` 拦截非法与超长模式、路径前缀必须落在目录边界以免 `D:\Lib` 误命中 `D:\Library`）。同步到 OneDrive 写入 `<OneDrive>\Apps\Pixbian\`（即资源管理器里的「应用 / Pixbian」）：每次同步**成对**写出 `backup-pixbian-userdata-<yyyyMMdd-HHmmss>.json`（数据包）与 `backup-pixbian-index-<yyyyMMdd-HHmmss>.db`（整库快照），两份文件共用同一时间戳，故按时间戳**成组保留最近 5 组**、不会只留半个；因应用非常驻，「每天 / 每周 / 每月」只能靠**启动时检查 + 补齐错过周期**实现。整库快照走 `VACUUM INTO`（一致性在线快照，避免复制到写了一半的 WAL 半成品），还原时保留 `.bak` 副本、清理旧库的 `-wal` / `-shm`，完成后需重启应用；`.bak` 副本在启动时按「保留最近 3 份且不超过 30 天」自动清理。
+**数据备份。** 用户数据（收藏与评分、收藏分组、分类与规则、扫描源、音乐目录）导出为单个 JSON 数据包：条目一律以 `media_items.path` 为业务键、分类与分组按名称互引——自增主键在换机或重建索引后必然变化，不能作跨库标识。导入为「合并、导入文件为准」：收藏取并集、评分只升不降、分组成员与扫描源 `INSERT OR IGNORE` 保证幂等，整体落在**单事务**内；入口设四道闸门（格式与版本校验、64 MB 大小上限、规则正则经 `ValidatePattern` 拦截非法与超长模式、路径前缀必须落在目录边界以免 `D:\Lib` 误命中 `D:\Library`）。同步到 OneDrive 写入 `<OneDrive>\Apps\ZhaiPhotos\`（即资源管理器里的「应用 / ZhaiPhotos」）：每次同步**成对**写出 `backup-zhaiphotos-userdata-<yyyyMMdd-HHmmss>.json`（数据包）与 `backup-zhaiphotos-index-<yyyyMMdd-HHmmss>.db`（整库快照），两份文件共用同一时间戳，故按时间戳**成组保留最近 5 组**、不会只留半个；因应用非常驻，「每天 / 每周 / 每月」只能靠**启动时检查 + 补齐错过周期**实现。整库快照走 `VACUUM INTO`（一致性在线快照，避免复制到写了一半的 WAL 半成品），还原时保留 `.bak` 副本、清理旧库的 `-wal` / `-shm`，完成后需重启应用；`.bak` 副本在启动时按「保留最近 3 份且不超过 30 天」自动清理。
 
 ---
 
@@ -231,11 +231,11 @@ Core       →  仅 .NET BCL
 
 | 数据 | 路径 |
 |---|---|
-| 索引数据库 | `%LOCALAPPDATA%\Pixbian\index.db` |
-| 缩略图缓存目录 | `%LOCALAPPDATA%\Pixbian\Thumbs\` |
-| 应用配置 | `%LOCALAPPDATA%\Pixbian\settings.json` |
-| 崩溃日志 | `%LOCALAPPDATA%\Pixbian\Logs\crash.log` |
-| 用户数据备份 | 导出位置由用户在保存对话框中指定（默认名 `backup-pixbian-userdata-<时间戳>.json`，快照为 `backup-pixbian-index-<时间戳>.db`）；OneDrive 同步写入 OneDrive「应用」目录下的 `Pixbian\`，按时间戳成组保留最近 5 组 |
+| 索引数据库 | `%LOCALAPPDATA%\ZhaiPhotos\index.db` |
+| 缩略图缓存目录 | `%LOCALAPPDATA%\ZhaiPhotos\Thumbs\` |
+| 应用配置 | `%LOCALAPPDATA%\ZhaiPhotos\settings.json` |
+| 崩溃日志 | `%LOCALAPPDATA%\ZhaiPhotos\Logs\crash.log` |
+| 用户数据备份 | 导出位置由用户在保存对话框中指定（默认名 `backup-zhaiphotos-userdata-<时间戳>.json`，快照为 `backup-zhaiphotos-index-<时间戳>.db`）；OneDrive 同步写入 OneDrive「应用」目录下的 `ZhaiPhotos\`，按时间戳成组保留最近 5 组 |
 
 数据库含本地文件索引，属用户隐私数据，切勿提交到版本库。
 
@@ -265,10 +265,10 @@ dotnet test -c Debug
 
 四套 xunit 测试，共 **411 个用例**（Core 277 / WebServer 69 / Imaging 14 / UI 51），可在无 UI、无网络的 CI 环境通过：
 
-- `Pixbian.Core.Tests`：`PathGuard`、媒体文件分类器、索引服务、查询构建、分类规则引擎、SQLite 仓储、元数据回填、缩略图磁盘缓存、日志脱敏；用户数据备份（往返一致 / 重复导入幂等 / 路径重映射与目录边界 / 坏文件与超限文件拒绝 / 导出不含凭据）、备份文件名规则（构造与反解）、OneDrive 同步（周期判定 / 成对落盘 / 成组清理 / 拒绝相对路径）与整库快照（导出 / 还原 / 拒绝非法快照）
-- `Pixbian.WebServer.Tests`：鉴权与限流、HTTP 解析、路由与 Range、连接治理与安全防护、内嵌静态资源与 Content-Type
-- `Pixbian.Imaging.Tests`：图像编辑服务
-- `Pixbian.UI.Tests`：缩略图调度器、等高视图选择服务、图库与条目视图模型（含分页、删除链路与缩略图四态状态机）
+- `ZhaiPhotos.Core.Tests`：`PathGuard`、媒体文件分类器、索引服务、查询构建、分类规则引擎、SQLite 仓储、元数据回填、缩略图磁盘缓存、日志脱敏；用户数据备份（往返一致 / 重复导入幂等 / 路径重映射与目录边界 / 坏文件与超限文件拒绝 / 导出不含凭据）、备份文件名规则（构造与反解）、OneDrive 同步（周期判定 / 成对落盘 / 成组清理 / 拒绝相对路径）与整库快照（导出 / 还原 / 拒绝非法快照）
+- `ZhaiPhotos.WebServer.Tests`：鉴权与限流、HTTP 解析、路由与 Range、连接治理与安全防护、内嵌静态资源与 Content-Type
+- `ZhaiPhotos.Imaging.Tests`：图像编辑服务
+- `ZhaiPhotos.UI.Tests`：缩略图调度器、等高视图选择服务、图库与条目视图模型（含分页、删除链路与缩略图四态状态机）
 
 ---
 

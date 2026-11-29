@@ -1,11 +1,11 @@
 # App.xaml 资源与样式说明
 
-对应文件：`src/Pixbian/App.xaml`。应用级 XAML 资源的唯一集中处，按五个分区组织：
+对应文件：`src/ZhaiPhotos/App.xaml`。应用级 XAML 资源的唯一集中处，按五个分区组织：
 
 | 分区 | 内容 | 是否随主题 |
 |------|------|-----------|
 | ① 合并字典 | WinUI 控件资源（必需）+ 自定义控件默认样式 | — |
-| ② 主题字典 | `Pixbian*` 自定义语义键，浅色 `Default` / 深色 `Dark` 各一套；含取值随主题的系统键覆盖 | 是 |
+| ② 主题字典 | `ZhaiPhotos*` 自定义语义键，浅色 `Default` / 深色 `Dark` 各一套；含取值随主题的系统键覆盖 | 是 |
 | ③ 共享样式 | 跨页面复用的自定义样式 | — |
 | ④ 常量语义键 | 不随主题反转的固定配色 | 否 |
 | ⑤ 系统键覆盖区 | 全应用唯一允许覆盖「常量型系统键」的位置 | 否 |
@@ -31,16 +31,16 @@
 
 | 键 | 类型 | 浅色（Default） | 深色（Dark） | 用途 |
 |----|------|-----------------|--------------|------|
-| `PixbianItemHover` | SolidColorBrush | `#000000` | `#FFFFFF` | 列表项悬停蒙版 |
-| `PixbianItemPressed` | SolidColorBrush | `#000000` | `#FFFFFF` | 列表项按下蒙版 |
-| `PixbianSkeletonBrush` | SolidColorBrush | `#F0F0F0` | `#333333` | 缩略图骨架屏占位底色 |
-| `PixbianItemOverlayBrush` | SolidColorBrush | `#80000000` | 同浅色 | 时长角标底色（压在图片上，不随主题反转） |
-| `PixbianItemOverlayForegroundBrush` | SolidColorBrush | `#FFFFFF` | 同浅色 | 时长角标文字（角标底恒为半透明黑，故字恒白） |
+| `ZhaiPhotosItemHover` | SolidColorBrush | `#000000` | `#FFFFFF` | 列表项悬停蒙版 |
+| `ZhaiPhotosItemPressed` | SolidColorBrush | `#000000` | `#FFFFFF` | 列表项按下蒙版 |
+| `ZhaiPhotosSkeletonBrush` | SolidColorBrush | `#F0F0F0` | `#333333` | 缩略图骨架屏占位底色 |
+| `ZhaiPhotosItemOverlayBrush` | SolidColorBrush | `#80000000` | 同浅色 | 时长角标底色（压在图片上，不随主题反转） |
+| `ZhaiPhotosItemOverlayForegroundBrush` | SolidColorBrush | `#FFFFFF` | 同浅色 | 时长角标文字（角标底恒为半透明黑，故字恒白） |
 | `ContextMenuInfoForeground` | SolidColorBrush | `#6B6B6B` | `#9A9A9A` | 右键菜单只读信息项前景 |
-| `PixbianContentCardBackground` | SolidColorBrush | `#99FFFFFF` | `#66282828` | 内容区卡片底色 |
-| `PixbianContentCardBorderBrush` | SolidColorBrush | `#59CCCCCC` | `#59191919` | 内容区卡片描边（两主题同 alpha 保视觉权重对称） |
-| `PixbianWallpaperGradient` | LinearGradientBrush | `#EDF5F9` →(0.45)`#EEF4F9` →`#F0F3F9` | `#1B2225` →(0.45)`#1D2124` →`#1E2023` | 窗口背景线性光（实测参考图取色） |
-| `PixbianWallpaperGlow` | SolidColorBrush | `#00FFFFFF` | `#00FFFFFF` | 背景光晕层，恒全透明（键必须保留，模板引用它，缺键会崩） |
+| `ZhaiPhotosContentCardBackground` | SolidColorBrush | `#99FFFFFF` | `#66282828` | 内容区卡片底色 |
+| `ZhaiPhotosContentCardBorderBrush` | SolidColorBrush | `#59CCCCCC` | `#59191919` | 内容区卡片描边（两主题同 alpha 保视觉权重对称） |
+| `ZhaiPhotosWallpaperGradient` | LinearGradientBrush | `#EDF5F9` →(0.45)`#EEF4F9` →`#F0F3F9` | `#1B2225` →(0.45)`#1D2124` →`#1E2023` | 窗口背景线性光（实测参考图取色） |
+| `ZhaiPhotosWallpaperGlow` | SolidColorBrush | `#00FFFFFF` | `#00FFFFFF` | 背景光晕层，恒全透明（键必须保留，模板引用它，缺键会崩） |
 | `ButtonBackgroundPointerOver` | SolidColorBrush（系统键） | `#14000000`（8% 黑） | `#1AFFFFFF`（10% 白） | 按钮悬停底色 |
 | `ButtonBackgroundPressed` | SolidColorBrush（系统键） | `#1F000000`（12% 黑） | `#26FFFFFF`（15% 白） | 按钮按下底色 |
 
@@ -53,10 +53,10 @@
 | `ReadOnlyMenuItemStyle` | `MenuFlyoutItem` | `MaxWidth=320` | 图库页右键菜单只读项（代码后置按 key 取用，见 `GalleryPage.xaml.cs`） |
 | `PageHeaderIconStyle` | `FontIcon` | `FontSize=28`、`SymbolThemeFontFamily`、垂直居中 | 图库页、设置页的页头 |
 | `BodyMediumTextBlockStyle` | `TextBlock` | `FontSize=16` | 图库页底部删除通知条（Fluent 在 Body 14 与 BodyLarge 18 之间缺档） |
-| `PixbianIconButtonBaseStyle` | `ButtonBase` | `Background=Transparent`、`BorderThickness=0`、`CornerRadius=4` | 只作基类被继承，不直接使用 |
+| `ZhaiPhotosIconButtonBaseStyle` | `ButtonBase` | `Background=Transparent`、`BorderThickness=0`、`CornerRadius=4` | 只作基类被继承，不直接使用 |
 | `ViewerToolButtonStyle` | `ButtonBase` | `40×36`、`Padding=0`、`Foreground=#FFFFFF`、内容居中 | 图片查看器页、幻灯片放映页工具栏（Button 与 ToggleButton 共用） |
 
-`PixbianIconButtonBaseStyle` 的继承者：`ViewerToolButtonStyle`、图库页 `ToolBarButtonStyle`、图库页 `ItemFavoriteButtonStyle`、短片页 `ShortOverlayButtonStyle`。
+`ZhaiPhotosIconButtonBaseStyle` 的继承者：`ViewerToolButtonStyle`、图库页 `ToolBarButtonStyle`、图库页 `ItemFavoriteButtonStyle`、短片页 `ShortOverlayButtonStyle`。
 
 约束：**常态背景必须写在 Style Setter，写成元素本地值会压掉 hover/pressed 反馈**（本地值优先级高于 VisualState）。
 
@@ -64,8 +64,8 @@
 
 | 键 | 值 | 说明 |
 |----|----|------|
-| `PixbianPlayerCardBackground` | `#FF000000` | 播放态卡片底色：纯黑不透明，与播放器页舞台一致，不随主题反转。由代码后置覆盖到内容卡片，退出播放时 `ClearValue` 回落 |
-| `PixbianDeleteForeground` | `#FFFF99A4` | **删除类文本统一前景（#FF99A4 柔和红）**：所有「删除」菜单项文本与工具栏删除按钮图标都取此键，不随主题反转。使用方：图库页图片菜单、图库页选择工具栏删除按钮、主窗口文件夹菜单、短片页更多菜单 |
+| `ZhaiPhotosPlayerCardBackground` | `#FF000000` | 播放态卡片底色：纯黑不透明，与播放器页舞台一致，不随主题反转。由代码后置覆盖到内容卡片，退出播放时 `ClearValue` 回落 |
+| `ZhaiPhotosDeleteForeground` | `#FFFF99A4` | **删除类文本统一前景（#FF99A4 柔和红）**：所有「删除」菜单项文本与工具栏删除按钮图标都取此键，不随主题反转。使用方：图库页图片菜单、图库页选择工具栏删除按钮、主窗口文件夹菜单、短片页更多菜单 |
 
 ## ⑤ 系统键覆盖区
 

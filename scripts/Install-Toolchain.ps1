@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    安装生成 Pixbian 所需的开发环境。
+    安装生成 ZhaiPhotos 所需的开发环境。
 
 .DESCRIPTION
     补齐编译 WinUI 3 项目的全部前置依赖：
@@ -120,7 +120,7 @@ function Install-VisualStudioComponents {
     Write-Host 'Visual Studio 组件安装完成。' -ForegroundColor Green
 }
 
-Write-Host 'Pixbian 开发环境安装' -ForegroundColor Cyan
+Write-Host '宅片开发环境安装' -ForegroundColor Cyan
 Write-Host '==================================================' -ForegroundColor Cyan
 
 if ($SkipDotNetSdk) {

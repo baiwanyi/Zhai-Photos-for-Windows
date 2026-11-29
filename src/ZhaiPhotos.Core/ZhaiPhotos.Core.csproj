@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>ZhaiPhotos.Core</RootNamespace>
+    <AssemblyName>ZhaiPhotos.Core</AssemblyName>
+    <Description>宅片（Zhai Photos）领域层：媒体模型、索引服务、分类规则引擎、发现算法与路径安全工具。</Description>
+  </PropertyGroup>
+
+</Project>

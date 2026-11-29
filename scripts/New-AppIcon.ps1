@@ -31,9 +31,9 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$sourceFile = Join-Path $root 'src\Pixbian\Assets\app-icon.png'
-$icoFile = Join-Path $root 'src\Pixbian\Assets\app.ico'
-$assetDir = Join-Path $root 'src\Pixbian\Assets'
+$sourceFile = Join-Path $root 'src\ZhaiPhotos\Assets\app-icon.png'
+$icoFile = Join-Path $root 'src\ZhaiPhotos\Assets\app.ico'
+$assetDir = Join-Path $root 'src\ZhaiPhotos\Assets'
 
 Add-Type -AssemblyName System.Drawing
 

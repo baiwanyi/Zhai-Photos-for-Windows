@@ -10,7 +10,7 @@ publish/
 node_modules/
 
 ## 本地预览素材（个人照片/视频，严禁提交；缺失时预览服务回落到合成数据）
-src/Pixbian.WebServer/Web/src/images/
+src/ZhaiPhotos.WebServer/Web/src/images/
 
 ## Visual Studio / Rider 用户态文件
 .vs/
