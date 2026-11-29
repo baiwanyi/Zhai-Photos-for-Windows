@@ -1,6 +1,6 @@
 /*
  * 局域网 Web 页面脚本。
- * 职责：登录/登出、图片流与视频流两个视图的分页拉取与渲染、全屏播放器的上下翻页播放。
+ * 职责：登录、图片流与视频流两个视图的分页拉取与渲染、收藏分组筛选、全屏播放器的上下翻页播放（顶栏常驻、控件贴底、加载提示）。
  * 复用约定：所有请求经 fetchJson 统一处理 401（弹登录）与非 2xx；图标一律走 /icons.svg 的 sprite，
  *          以 createElementNS 构造 svg/use，不拼 HTML 字符串；显隐判断走 isShown，
  *          空态显隐走 showEmpty / syncEmptyWithGrid。
@@ -15,7 +15,7 @@
 
     const SVG_NS = "http://www.w3.org/2000/svg";
 
-    const PAGE_SIZE = 60;
+    const PAGE_SIZE = 20;
 
     // 距底部不足这个距离就预取下一页：留出一屏的余量，滚到底时新磁贴已就位。
     const NEAR_BOTTOM_GAP = 400;
@@ -23,14 +23,16 @@
     // 原生控制栏高度：控件展开时，落在这一条内的点击属于进度条/音量条，不能用来收起控件。
     const CONTROL_BAR_HEIGHT = 56;
 
-    // 图片流是页面主视图：切视图、关播放器都要把空态文案复位成它。
-    const EMPTY_IMAGE_TEXT = "还没有收藏的图片，在桌面端收藏照片后会出现在这里。";
+    // 空态标题与说明两段式；图片流与视频共用这一组通用提示，切视图、关播放器都复位成它。
+    const EMPTY_IMAGE_TITLE = "还没有收藏的内容";
+    const EMPTY_IMAGE_TEXT = "在桌面端收藏照片/视频后会出现在这里。";
 
     const header = document.getElementById("header");
     const grid = document.getElementById("grid");
     const loading = document.getElementById("loading");
     const empty = document.getElementById("empty");
-    // 空态里的品牌图标常驻，因此状态文案只能写到这个子节点，不能覆盖 #empty 的 textContent。
+    // 空态里的品牌图标常驻，因此标题与说明只能分别写到这两个子节点，不能覆盖 #empty 的 textContent。
+    const emptyTitle = document.getElementById("emptyTitle");
     const emptyText = document.getElementById("emptyText");
     const loginOverlay = document.getElementById("loginOverlay");
     const loginForm = document.getElementById("loginForm");
@@ -40,7 +42,8 @@
     const videoTab = document.getElementById("videoTab");
     const sortButton = document.getElementById("sortButton");
     const sortIcon = sortButton.querySelector("use");
-    const logoutButton = document.getElementById("logoutButton");
+    const groupSelect = document.getElementById("groupSelect");
+    const clearGroupButton = document.getElementById("clearGroupButton");
     const player = document.getElementById("player");
     const playerTrack = document.getElementById("playerTrack");
     const photo = document.getElementById("photo");
@@ -54,6 +57,11 @@
     // 若直接 append 会把上一份排序的数据混进新列表，所以按代次丢弃。
     let feedGeneration = 0;
 
+    // 随机序是环形浏览：从随机起点加载到 rank 末尾，再回绕取 [0, 起点) 补齐全库。
+    // randomStart 固定为本次随机起点（回绕上界），randomWrapped 标记是否进入第二段。
+    let randomStart = null;
+    let randomWrapped = false;
+
     // 网格只承载图片流；视频没有列表页——点「视频」直接进全屏播放器，翻页数据单独拉取。
     let videoItems = [];
     let slideObserver = null;
@@ -63,6 +71,9 @@
     // 选择写进 localStorage，刷新页面后保持。
     let sortMode = readSortMode();
     let randomCursor = null;
+
+    // 分组筛选：空串 = 全部分组，"0" = 未分组，其余为分组主键；与 /api/items 的 group 参数同语义。
+    let groupFilter = "";
 
     // 顶栏是否处于滚动态（已换成磨砂背景），只在真正翻转时才改类名。
     let headerStuck = false;
@@ -86,14 +97,17 @@
         return !element.classList.contains("hidden");
     }
 
-    /** 展示空态文案：只写 #emptyText，保留其中常驻的品牌图标。 */
-    function showEmpty(message) {
+    /** 展示空态：分别写标题与说明，保留常驻的品牌图标与两段式版式。 */
+    function showEmpty(title, message) {
+        emptyTitle.textContent = title;
         emptyText.textContent = message;
         empty.classList.remove("hidden");
     }
 
-    /** 按网格里是否已有磁贴决定空态显隐：随机排序下 offset 恒为 0，不能用 offset 判断。 */
+    /** 按网格里是否已有磁贴决定空态显隐；视频空态时图片流被隐藏，不参与此判断。
+     *  随机排序下 offset 恒为 0，也不能用 offset 判断。 */
     function syncEmptyWithGrid() {
+        if (grid.classList.contains("hidden")) { return; }
         empty.classList.toggle("hidden", grid.children.length > 0);
     }
 
@@ -150,6 +164,7 @@
 
             passwordBox.value = "";
             hideLogin();
+            loadGroups();
             resetAndLoad();
         } catch (error) {
             loginError.textContent = "网络错误，请重试";
@@ -214,13 +229,19 @@
         return tile;
     }
 
-    /** 列表查询参数：图片流与视频流共用同一套分页约定，只有推进轴（offset / cursor）不同。 */
+    /** 列表查询参数：图片流与视频流共用同一套分页与分组筛选，只有推进轴（offset / cursor）不同。 */
     function itemsQuery(kind) {
-        return new URLSearchParams({
+        const params = new URLSearchParams({
             limit: String(PAGE_SIZE),
             kind: kind,
             sort: sortMode
         });
+
+        if (groupFilter !== "") {
+            params.set("group", groupFilter);
+        }
+
+        return params;
     }
 
     async function loadPage() {
@@ -229,6 +250,7 @@
         const generation = feedGeneration;
         loadingPage = true;
         loading.classList.remove("hidden");
+        let wrapped = false;
 
         try {
             const params = itemsQuery("image");
@@ -236,6 +258,9 @@
             if (sortMode === "random") {
                 // 随机序只能按游标推进，首屏用 resetAndLoad 生成的随机起点。
                 if (randomCursor !== null) { params.set("cursor", String(randomCursor)); }
+                if (randomWrapped && randomStart !== null) {
+                    params.set("cursorEnd", String(randomStart));
+                }
             } else {
                 params.set("offset", String(offset));
             }
@@ -250,24 +275,39 @@
             });
 
             if (sortMode === "random") {
-                // 游标由服务端给出（末条 rank + 1）；为 null 表示已到末尾或 rank 未回填。
-                randomCursor = typeof data.nextCursor === "number" ? data.nextCursor : null;
+                if (!randomWrapped && !data.hasMore) {
+                    // 第一段已到 rank 末尾：回绕到 0，取 [0, 起点) 补齐全库。
+                    wrapped = true;
+                    randomWrapped = true;
+                    randomCursor = 0;
+                    hasMore = true;
+                } else {
+                    // 游标由服务端给出（末条 rank + 1）；为 null 表示已到末尾或 rank 未回填。
+                    randomCursor = typeof data.nextCursor === "number" ? data.nextCursor : null;
+                    hasMore = data.hasMore;
+                }
             } else {
                 offset += data.items.length;
+                hasMore = data.hasMore;
             }
 
-            hasMore = data.hasMore;
             syncEmptyWithGrid();
         } catch (error) {
             if (generation !== feedGeneration) { return; }
             if (error.message !== "unauthorized") {
-                showEmpty("加载失败，请刷新重试。");
+                showEmpty("加载失败", "请刷新重试。");
             }
         } finally {
             // 旧代请求不能收尾：loading 与 loadingPage 已经由新代请求接管。
             if (generation === feedGeneration) {
-                loading.classList.add("hidden");
-                loadingPage = false;
+                if (wrapped) {
+                    // 回绕后立刻续拉第二段，避免把 loading 收起来又马上显示。
+                    loadingPage = false;
+                    loadPage();
+                } else {
+                    loading.classList.add("hidden");
+                    loadingPage = false;
+                }
             }
         }
     }
@@ -276,25 +316,32 @@
         feedGeneration += 1;
         loadingPage = false;
 
+        // 重置走的是图片流：从视频空态切分组 / 排序 / 重新登录都回到图片视图。
+        applyViewState("image");
         offset = 0;
         hasMore = true;
 
         // 随机序每次重载都换起点：同一次浏览内翻页稳定，重新加载才换序。
-        randomCursor = sortMode === "random" ? newRandomCursor() : null;
+        randomStart = sortMode === "random" ? newRandomCursor() : null;
+        randomCursor = randomStart;
+        randomWrapped = false;
         videoItems = [];
+        grid.classList.remove("hidden");
         grid.replaceChildren();
+        emptyTitle.textContent = EMPTY_IMAGE_TITLE;
         emptyText.textContent = EMPTY_IMAGE_TEXT;
         empty.classList.add("hidden");
         loadPage();
     }
 
-    /** 构建一条视频滑屏：整屏视频 + 底部渐隐文件名。 */
+    /** 构建一条视频滑屏：视频铺满让控件贴底，数据就绪前显示转圈提示。 */
     function buildSlide(item) {
         const slide = document.createElement("div");
-        slide.className = "relative flex h-full snap-start items-center justify-center overflow-hidden";
+        slide.className = "relative h-full snap-start overflow-hidden";
 
         const video = document.createElement("video");
-        video.className = "max-h-full max-w-full";
+        // 元素铺满滑屏 + object-contain：画面等比居中不裁切，原生控件贴在滑屏底边。
+        video.className = "absolute inset-0 size-full object-contain";
         video.src = "/media/" + item.id;
         video.playsInline = true;
         video.preload = "metadata";
@@ -302,8 +349,29 @@
         // 播完自动重播当前条；切到下一条时由新的 video 元素接管。
         video.loop = true;
 
-        // 控件默认隐藏，进入即沉浸播放；点击画面才呼出，再点画面收起。
+        // 控件默认隐藏，进入即沉浸播放；点画面才呼出（贴滑屏底边），再点画面收起。
         video.controls = false;
+
+        // 加载提示：外层只管显隐，居中排布交给内层，避免 hidden 与 flex 争 display。
+        // pointer-events-none 让点击穿透到视频，不会挡住「点画面呼出控件」的手势。
+        const loading = document.createElement("div");
+        loading.className = "pointer-events-none absolute inset-0";
+
+        const loadingRow = document.createElement("div");
+        loadingRow.className = "flex size-full items-center justify-center";
+
+        const spinner = document.createElement("span");
+        spinner.className = "size-6 animate-spin rounded-full border-2 border-line border-t-ink motion-reduce:animate-none";
+        spinner.setAttribute("aria-hidden", "true");
+
+        loadingRow.appendChild(spinner);
+        loading.appendChild(loadingRow);
+
+        // 数据就绪即收起提示；出错也收起，让下面的错误文案可见。
+        const hideLoading = function () { loading.classList.add("hidden"); };
+        video.addEventListener("canplay", hideLoading);
+        video.addEventListener("playing", hideLoading);
+        if (video.readyState >= 3) { hideLoading(); }
 
         slide.addEventListener("click", function (event) {
             // 控件已显示时，底部那条是原生控制栏（暂停 / 进度 / 音量），点击交给它处理，
@@ -320,6 +388,7 @@
 
         // 播放失败时把原因显式写在页面上：只有黑屏的话，分不清是编码不支持、404 还是网络中断。
         video.addEventListener("error", function () {
+            hideLoading();
             const code = video.error ? video.error.code : "unknown";
             const hint = document.createElement("p");
             hint.className = "absolute inset-x-0 top-1/2 m-0 px-6 text-center text-sm text-white/80";
@@ -328,6 +397,7 @@
         });
 
         slide.appendChild(video);
+        slide.appendChild(loading);
 
         return slide;
     }
@@ -367,6 +437,10 @@
 
         player.classList.remove("hidden");
 
+        // 顶栏在视频态常驻：高亮切到「视频」，磨砂会透出被盖住的图片流，统一恢复实心。
+        applyViewState("video");
+        setHeaderStuck(false);
+
         // 用一条历史记录承载「返回关闭」：移动端系统返回键与右滑手势、桌面端 ESC 都能退出播放器。
         history.pushState({ player: true }, "");
 
@@ -391,6 +465,9 @@
 
         playerTrack.replaceChildren();
         player.classList.add("hidden");
+
+        // 播放器内滚动不派发 window scroll，退出后按图片流的滚动位置强制重算顶栏状态。
+        syncHeader(true);
 
         // 播放器背后始终是图片流，退出即把高亮与空态交还给网格。
         restoreImageView();
@@ -462,6 +539,8 @@
     /** 回到图片流视图：高亮「图片」并把空态交还给网格内容。 */
     function restoreImageView() {
         applyViewState("image");
+        grid.classList.remove("hidden");
+        emptyTitle.textContent = EMPTY_IMAGE_TITLE;
         emptyText.textContent = EMPTY_IMAGE_TEXT;
         syncEmptyWithGrid();
     }
@@ -479,6 +558,7 @@
         openingVideos = true;
         applyViewState("video");
         empty.classList.add("hidden");
+        loading.classList.add("hidden");
 
         try {
             // 每次打开播放器都换一次随机起点：视频顺序与图片流互不干扰。
@@ -494,16 +574,18 @@
             videoItems = data.items;
 
             if (videoItems.length === 0) {
-                applyViewState("image");
-                showEmpty("还没有收藏的视频，在桌面端收藏视频后会出现在这里。");
+                // 视频无内容：图片流会让位，让空态独占主区域并垂直居中；
+                // 文案与图片流共用一组通用提示，tab 高亮保持在「视频」。
+                grid.classList.add("hidden");
+                showEmpty(EMPTY_IMAGE_TITLE, EMPTY_IMAGE_TEXT);
                 return;
             }
 
             openPlayer(videoItems[0]);
         } catch (error) {
             if (error.message !== "unauthorized") {
-                applyViewState("image");
-                showEmpty("视频加载失败，请刷新重试。");
+                grid.classList.add("hidden");
+                showEmpty("视频加载失败", "请刷新重试。");
             }
         } finally {
             openingVideos = false;
@@ -522,6 +604,61 @@
 
     videoTab.addEventListener("click", function () {
         openVideoPlayer();
+    });
+
+    /** 按当前筛选同步清除按钮：只在真正选中某个分组（含未分组）时出现。 */
+    function syncClearGroupButton() {
+        clearGroupButton.classList.toggle("hidden", groupFilter === "");
+    }
+
+    /** 载入分组选项：真实分组在前，「未分组」排在最后；没有真实分组时禁用下拉。 */
+    async function loadGroups() {
+        try {
+            const data = await fetchJson("/api/groups");
+
+            // 模板只留「全部分组」哨兵，其余重建：重复登录不能叠加旧选项。
+            groupSelect.options.length = 1;
+            data.groups.forEach(function (group) {
+                const option = document.createElement("option");
+                option.value = String(group.id);
+                option.textContent = group.name + "（" + group.itemCount + "）";
+                groupSelect.appendChild(option);
+            });
+
+            // 未分组是查询语义而非记录，固定取 0 并排在真实分组之后。
+            const ungrouped = document.createElement("option");
+            ungrouped.value = "0";
+            ungrouped.textContent = "未分组";
+            groupSelect.appendChild(ungrouped);
+
+            groupSelect.disabled = data.groups.length === 0;
+            groupSelect.value = groupFilter;
+            syncClearGroupButton();
+        } catch (error) {
+            // 分组只是筛选增强：拉取失败时保留现有选项，主列表照常可用。
+        }
+    }
+
+    /** 切换分组筛选：播放器数据来自旧条件，先退出再按新条件重取。 */
+    function applyGroupFilter(value) {
+        groupFilter = value;
+        groupSelect.value = value;
+        syncClearGroupButton();
+
+        if (isShown(player)) {
+            closePlayer();
+        }
+
+        resetAndLoad();
+        window.scrollTo(0, 0);
+    }
+
+    groupSelect.addEventListener("change", function () {
+        applyGroupFilter(groupSelect.value);
+    });
+
+    clearGroupButton.addEventListener("click", function () {
+        applyGroupFilter("");
     });
 
     /** 同步排序按钮的图标与可读文本：列表图标 = 顺序，交叉箭头 = 随机。 */
@@ -553,21 +690,10 @@
         window.scrollTo(0, 0);
     });
 
-    logoutButton.addEventListener("click", async function () {
-        try {
-            await fetch("/api/logout", { method: "POST" });
-        } catch (error) {
-            // 请求失败也照常进入登录态：登出是本地的展示语义，令牌过期由服务端兜底。
-        }
-        resetAndLoad();
-        showLogin();
-    });
-
-    // 底栏滚动态：内容钻进栏下就换成半透明 + 背景模糊（磨砂），回到顶部再恢复实心。
+    // 顶栏滚动态：内容钻进栏下就换成半透明 + 背景模糊（磨砂），回到顶部再恢复实心。
     // 只切类名，不写内联 style（CSP 的 style-src 只允许同源样式表）；
     // 两个背景类必须互斥，同元素并存时生效顺序取决于产物里的规则顺序，不可依赖。
-    function syncHeader() {
-        const stuck = window.scrollY > 0;
+    function setHeaderStuck(stuck) {
         if (stuck === headerStuck) {
             return;
         }
@@ -575,6 +701,15 @@
         header.classList.toggle("bg-surface-raised", !stuck);
         header.classList.toggle("bg-surface-raised/80", stuck);
         header.classList.toggle("backdrop-blur-md", stuck);
+    }
+
+    /** 按页面滚动位置同步顶栏；force 用于播放器退出后无条件重算（播放器内滚动不触发 window scroll）。 */
+    function syncHeader(force) {
+        const stuck = window.scrollY > 0;
+        if (force) {
+            headerStuck = !stuck;
+        }
+        setHeaderStuck(stuck);
     }
 
     /** 距底部不足一屏时继续拉页。 */
@@ -604,12 +739,13 @@
 
     applyViewState("image");
     updateSortButton();
+    loadGroups();
 
     fetchJson("/api/items?limit=1").then(function () {
         resetAndLoad();
     }).catch(function (error) {
         if (error.message !== "unauthorized") {
-            showEmpty("无法连接服务。");
+            showEmpty("无法连接服务", "请检查网络后重试。");
         }
     });
 })();

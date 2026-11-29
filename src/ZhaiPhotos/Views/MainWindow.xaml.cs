@@ -1,7 +1,7 @@
 /**
  * 主窗口代码后置（主文件）：自定义标题栏 + 三栏布局外壳。
  * 职责：持有页面实例与视图模型、建立各子系统的事件订阅与窗口级装配、启动时初始化外壳与图库、
- *      暴露绑定属性；分支职责见各 partial——导航交互与跳转（.Navigation.cs）、
+ *      退出时收口局域网共享，并暴露绑定属性；分支职责见各 partial——导航交互与跳转（.Navigation.cs）、
  *      导航项列表与扫描源操作（.NavigationItems.cs）、查看器与播放态（.Viewer.cs）、
  *      窗口外壳与主题（.Window.cs）。
  * 复用约定：页面实例与视图模型均由依赖注入提供；主题映射统一在 App.MapTheme 中完成，
@@ -13,7 +13,6 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -22,7 +21,6 @@ using ZhaiPhotos.Core.Models;
 using ZhaiPhotos.Core.Utilities;
 using ZhaiPhotos.Services;
 using ZhaiPhotos.ViewModels;
-using ZhaiPhotos.WebServer;
 
 namespace ZhaiPhotos.Views;
 
@@ -106,6 +104,7 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         RootGrid.Loaded += OnRootGridLoaded;
         RootGrid.SizeChanged += OnRootGridSizeChanged;
         Activated += OnWindowActivated;
+        Closed += OnWindowClosed;
 
         // 窗口图标不在此处设置：构造函数阶段 HWND 与 AppWindow 尚未完全绑定，
         // 此时设置会被后续初始化覆盖，表现为任务栏图标一直空白。改在首次激活后设置
@@ -255,20 +254,33 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
         // 有文件激活时由打开媒体的链路负责，此处提前淡出会让用户看到尚未就绪的窗口。
         DismissStartupOverlayWhenIdle();
 
-        // 设置加载完成后，若上次启用了 Web 访问则自动恢复。
-        // 此段独立 try/catch：Web 启动失败不应影响图库加载，反之亦然。
-        if (_shell.Settings.IsWebSharingEnabled)
+        // 局域网共享不跨会话恢复：复位上次未正常退出残留的开启状态，
+        // 下次使用须由用户在设置页显式开启。独立 try/catch：不影响图库加载。
+        try
         {
-            try
-            {
-                // 交给 SettingsViewModel 启动：它持有唯一的服务器实例，否则关闭共享时拿不到它、
-                // 监听不会停止，端口会一直被占用。
-                await App.Services.GetRequiredService<SettingsViewModel>().RestoreWebSharingAsync();
-            }
-            catch (Exception ex)
-            {
-                AppLog.Error("Shell", "自动恢复局域网共享失败。", ex);
-            }
+            await _settings.ShutdownWebSharingAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Shell", "复位局域网共享状态失败。", ex);
+        }
+    }
+
+    /// <summary>窗口关闭即收口局域网共享：停监听、释放端口，并把开关落盘为关闭。</summary>
+    /// <remarks>
+    /// Closed 是同步事件而收尾是异步的：这里必须同步等待，否则进程可能在 SaveAsync 落盘前退出，
+    /// 下次启动又读到旧的「开启」值。收口方法全程 ConfigureAwait(false) 且不碰 UI 属性，
+    /// 在 UI 线程上同步等待不会死锁。
+    /// </remarks>
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        try
+        {
+            _settings.ShutdownWebSharingAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Shell", "退出时关闭局域网共享失败。", ex);
         }
     }
 

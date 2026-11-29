@@ -356,7 +356,7 @@ const server = createServer(async (request, response) => {
     if (pathname === "/api/login" && request.method === "POST") {
         response.writeHead(200, {
             "Content-Type": "application/json; charset=utf-8",
-            "Set-Cookie": "pa_token=preview; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800",
+            "Set-Cookie": "pa_token=preview; HttpOnly; SameSite=Lax; Path=/",
         });
         response.end(JSON.stringify({ ok: true }));
         return;
@@ -378,7 +378,7 @@ const server = createServer(async (request, response) => {
 
     if (pathname === "/api/items") {
         const offset = Number(url.searchParams.get("offset") ?? 0) || 0;
-        const limit = Math.min(Number(url.searchParams.get("limit") ?? 60) || 60, 200);
+        const limit = Math.min(Number(url.searchParams.get("limit") ?? 20) || 20, 200);
 
         json(response, 200, buildItems(
             offset,

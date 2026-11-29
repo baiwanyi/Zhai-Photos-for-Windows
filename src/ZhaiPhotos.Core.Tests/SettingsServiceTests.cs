@@ -115,6 +115,31 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SaveAsync_复位共享开关_落盘为关闭且密码保持不变()
+    {
+        var service = new JsonSettingsService(_settingsPath, new StubProtector());
+        await service.SaveAsync(new AppSettings
+        {
+            IsWebSharingEnabled = true,
+            WebSharingPort = 9001,
+            WebPasswordHash = PlainHash,
+            WebPasswordPlain = "482915"
+        });
+
+        // 退出 / 启动复位只改开关：端口与密码都要原样保留，
+        // 否则用户下次显式开启时既连不上旧地址，也用不了旧密码。
+        await service.SaveAsync(service.Current with { IsWebSharingEnabled = false });
+
+        var reader = new JsonSettingsService(_settingsPath, new StubProtector());
+        await reader.LoadAsync();
+
+        Assert.False(reader.Current.IsWebSharingEnabled);
+        Assert.Equal(9001, reader.Current.WebSharingPort);
+        Assert.Equal(PlainHash, reader.Current.WebPasswordHash);
+        Assert.Equal("482915", reader.Current.WebPasswordPlain);
+    }
+
+    [Fact]
     public async Task LoadAsync_受保护哈希损坏_降级为空而非带病运行()
     {
         // 跨机器复制后 DPAPI 解密必然失败：保留无效哈希会让 Web 共享永远无法登录。

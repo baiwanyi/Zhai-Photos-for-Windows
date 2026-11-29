@@ -347,6 +347,10 @@ public sealed record MediaQuery
     /// 既有 OFFSET 行为（兼容旧调用方与测试）。</summary>
     public long? RandomCursor { get; init; }
 
+    /// <summary>随机排序的游标上界（不含端点）。与 RandomCursor 配合限定 rank 区间，
+    /// 供环形随机浏览回绕后只取「起点之前」的那一段，避免重复加载已覆盖的条目。</summary>
+    public long? RandomCursorEnd { get; init; }
+
     /// <summary>
     /// 键集分页游标：上一页末条目的排序值与主键。仅 SortKey 非 Random 且有值时生效，
     /// 此时 Skip 被忽略、查询走「排序值 + id」双键比较，代价与页深无关；

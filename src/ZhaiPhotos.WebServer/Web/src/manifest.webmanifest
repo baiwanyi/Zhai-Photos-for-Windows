@@ -1,7 +1,7 @@
 {
-    "name": "宅图",
-    "short_name": "宅图",
-    "description": "局域网内浏览收藏的图片与视频。",
+    "name": "宅片",
+    "short_name": "宅片",
+    "description": "Zhai Photos fot Windows",
     "lang": "zh-CN",
     "start_url": "/",
     "scope": "/",

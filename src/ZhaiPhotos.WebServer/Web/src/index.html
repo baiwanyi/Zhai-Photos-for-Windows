@@ -1,109 +1,148 @@
-<!--
-    局域网 Web 页面模板。
-    职责：浏览器端的响应式外壳——登录遮罩、网格浏览区、播放器遮罩三块。
-    复用约定：样式一律写成 Tailwind 工具类（此处即最终样式，无需回 styles.css 对照）；
-              仅顶栏算式（.top-bar）、播放器滚动条与 .tile 系列留在样式表；
-              图标取自 /icons.svg 的 sprite，脚本只有 /app.js。
-    关键约束：所有用户数据（文件名）由脚本以 textContent 写入，模板里不得预留 innerHTML 容器；
-              不得使用 style="..." 内联样式（CSP 的 style-src 'self' 会拦截）；
-              hidden 直接使用 Tailwind 的 utilities（样式表不再自定义），它与 display 类同元素时
-              谁生效取决于生成顺序，所以两者不得写在一起：外层管显隐，排布交给内层容器
-              （build-html.mjs 在构建期拦截这种写法）。
-    移动端：theme-color 与 manifest 的 theme_color 必须与本文件同值（取自 styles.css 的 --color-surface），
-            三处漂移会让地址栏 / 状态栏出现一条异色；顶部安全区由 .top-bar 自己撑出，
-            模板里不写任意值类，也不给 body 加顶部内边距。
--->
 <!DOCTYPE html>
 <html lang="zh-CN">
-<head>
-    <meta charset="utf-8">
-    <!-- viewport-fit=cover：允许内容铺到刘海与状态栏下方，配 env(safe-area-inset-*) 使用。 -->
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <!-- 独立窗口：由「添加到主屏幕」生效（非安全上下文也可用），打开后没有浏览器地址栏。 -->
-    <link rel="manifest" href="/manifest.webmanifest">
-    <!-- 状态栏 / 地址栏染色：Android 走 theme-color，iOS 独立窗口只认下面那条 apple-*。 -->
-    <meta name="theme-color" content="#1a1a1a">
-    <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-title" content="宅图">
-    <!-- black-translucent：内容延伸到状态栏下方、状态栏文字转白；顶部安全区由样式表顶开。 -->
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>宅图</title>
-    <link rel="stylesheet" href="/app.css">
-</head>
-<!-- pb-6：滚到末端时给最后一张图留一点余量，避免贴住视口底边。 -->
-<body class="m-0 bg-surface pb-6 font-sans text-ink">
-    <!-- 顶栏高度与顶部安全区都由 .top-bar 给出（56px 内容区 + 刘海 / 状态栏），这里不再写内边距；
-         全屏播放器覆盖整屏，不为栏让位。 -->
-    <!-- 滚动态由 app.js 切换：静止时 bg-surface-raised 实心；滚动后换成半透明 + backdrop-blur-md 磨砂，
+
+    <head>
+        <meta charset="utf-8">
+        <!-- viewport-fit=cover：允许内容铺到刘海与状态栏下方，配 env(safe-area-inset-*) 使用。 -->
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <!-- 独立窗口：由「添加到主屏幕」生效（非安全上下文也可用），打开后没有浏览器地址栏。 -->
+        <link rel="manifest" href="/manifest.webmanifest">
+        <!-- 状态栏 / 地址栏染色：Android 走 theme-color，iOS 独立窗口只认下面那条 apple-*。 -->
+        <meta name="theme-color" content="#1a1a1a">
+        <meta name="mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-title" content="宅图">
+        <!-- black-translucent：内容延伸到状态栏下方、状态栏文字转白；顶部安全区由样式表顶开。 -->
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        <title>宅片</title>
+        <link rel="stylesheet" href="/app.css">
+    </head>
+    <!-- pb-6：滚到末端时给最后一张图留一点余量，避免贴住视口底边。 -->
+
+    <body class="m-0 bg-surface pb-6 font-sans text-ink">
+        <!--
+        局域网 Web 页面模板。
+        职责：浏览器端的响应式外壳——登录遮罩、网格浏览区、播放器遮罩三块。
+        复用约定：样式一律写成 Tailwind 工具类（此处即最终样式，无需回 styles.css 对照）；
+                  仅顶栏算式（.top-bar）、播放器滚动条与 .tile 系列留在样式表；
+                  图标取自 /icons.svg 的 sprite，脚本只有 /app.js。
+        关键约束：所有用户数据（文件名）由脚本以 textContent 写入，模板里不得预留 innerHTML 容器；
+                  不得使用 style="..." 内联样式（CSP 的 style-src 'self' 会拦截）；
+                  hidden 直接使用 Tailwind 的 utilities（样式表不再自定义），它与 display 类同元素时
+                  谁生效取决于生成顺序，所以两者不得写在一起：外层管显隐，排布交给内层容器
+                  （build-html.mjs 在构建期拦截这种写法）。
+        移动端：theme-color 与 manifest 的 theme_color 必须与本文件同值（取自 styles.css 的 --color-surface），
+                三处漂移会让地址栏 / 状态栏出现一条异色；顶部安全区由 .top-bar 自己撑出，
+                模板里不写任意值类，也不给 body 加顶部内边距。
+    -->
+        <!-- 顶栏高度与顶部安全区都由 .top-bar 给出（56px 内容区 + 刘海 / 状态栏），这里不再写内边距；
+         全屏播放器从顶栏下方铺满，视频态也保留图片 / 视频切换与分组筛选。 -->
+        <!-- 滚动态由 app.js 切换：静止时 bg-surface-raised 实心；滚动后换成半透明 + backdrop-blur-md 磨砂，
          两者必须互斥切换（同元素并存时谁的规则后生成谁生效，不可依赖）。 -->
-    <header id="header" class="top-bar sticky inset-x-0 top-0 z-10 flex items-center justify-between bg-surface-raised px-4 shadow-header">
-        <h1 class="m-0 flex shrink-0 items-center">
-            <img class="size-7" src="/icon.svg" alt="宅图">
-        </h1>
-        <!-- 视图切换：图片流与视频流各自独立分页，避免两类媒体混在一条信息流里。 -->
-        <!-- 无边框、无底板：激活态只靠图标颜色区分（text-ink / text-ink-muted）。 -->
-        <div class="flex shrink-0 items-center gap-3">
-            <button id="imageTab" class="flex size-10 cursor-pointer items-center justify-center rounded text-ink" type="button" aria-pressed="true" aria-label="图片">
-                <svg class="size-6 shrink-0" aria-hidden="true"><use href="/icons.svg#i-image"></use></svg>
-            </button>
-            <button id="videoTab" class="flex size-10 cursor-pointer items-center justify-center rounded text-ink-muted" type="button" aria-pressed="false" aria-label="视频">
-                <svg class="size-6 shrink-0" aria-hidden="true"><use href="/icons.svg#i-video"></use></svg>
-            </button>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-            <!-- 排序切换：图标随状态切换（list-ordered / shuffle），点击即换序并刷新列表。 -->
-            <button id="sortButton" class="flex cursor-pointer items-center rounded-md border border-line bg-surface-input p-2 text-ink hover:bg-surface-hover" type="button" aria-label="切换排序">
-                <svg class="size-4 shrink-0" aria-hidden="true"><use href="/icons.svg#i-list-ordered"></use></svg>
-            </button>
-            <button id="logoutButton" class="flex shrink-0 cursor-pointer items-center rounded-md border border-line bg-surface-input p-2 text-ink hover:bg-surface-hover" type="button" aria-label="登出">
-                <svg class="size-4 shrink-0" aria-hidden="true"><use href="/icons.svg#i-log-out"></use></svg>
-            </button>
-        </div>
-    </header>
+        <header id="header"
+                class="top-bar sticky inset-x-0 top-0 z-10 flex items-center justify-between bg-surface-raised px-4 shadow-header">
+            <h1 class="m-0 flex shrink-0 items-center">
+                <img class="size-7" src="/icon.svg" alt="宅图">
+            </h1>
+            <!-- 视图切换：图片流与视频流各自独立分页，避免两类媒体混在一条信息流里。 -->
+            <!-- 无边框、无底板：激活态只靠图标颜色区分（text-ink / text-ink-muted）。 -->
+            <div class="flex shrink-0 items-center gap-3">
+                <button id="imageTab" class="flex size-10 cursor-pointer items-center justify-center rounded text-ink"
+                        type="button" aria-pressed="true" aria-label="图片">
+                    <svg class="size-6 shrink-0" aria-hidden="true">
+                        <use href="/icons.svg#i-image"></use>
+                    </svg>
+                </button>
+                <button id="videoTab"
+                        class="flex size-10 cursor-pointer items-center justify-center rounded text-ink-muted"
+                        type="button" aria-pressed="false" aria-label="视频">
+                    <svg class="size-6 shrink-0" aria-hidden="true">
+                        <use href="/icons.svg#i-video"></use>
+                    </svg>
+                </button>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+                <!-- 排序切换：图标随状态切换（list-ordered / shuffle），点击即换序并刷新列表。 -->
+                <button id="sortButton"
+                        class="flex h-9 cursor-pointer items-center justify-center rounded-md border border-line bg-surface-input px-3 text-ink hover:bg-surface-hover"
+                        type="button" aria-label="切换排序">
+                    <svg class="size-4 shrink-0" aria-hidden="true">
+                        <use href="/icons.svg#i-list-ordered"></use>
+                    </svg>
+                </button>
+                <!-- 分组筛选：下拉与清除按钮共用一个带边框的圆角组，清除按钮只在筛选时出现，
+                     由 border-l 分隔；显隐用 hidden 外层 + 内层 flex，避免两者争 display。 -->
+                <div class="flex h-9 shrink-0 items-center overflow-hidden rounded-md border border-line bg-surface-input">
+                    <select id="groupSelect" disabled
+                            class="h-full max-w-28 cursor-pointer bg-transparent px-2 text-sm text-ink disabled:cursor-not-allowed disabled:text-ink-muted"
+                            aria-label="按分组筛选">
+                        <option value="">全部分组</option>
+                    </select>
+                    <button id="clearGroupButton"
+                            class="hidden h-full cursor-pointer border-l border-line text-ink hover:bg-surface-hover"
+                            type="button" aria-label="清除分组筛选">
+                        <span class="flex size-full items-center justify-center px-2">
+                            <svg class="size-4 shrink-0" aria-hidden="true">
+                                <use href="/icons.svg#i-x"></use>
+                            </svg>
+                        </span>
+                    </button>
+                </div>
+            </div>
+        </header>
 
-    <main id="grid" class="mx-auto grid w-full max-w-2xl grid-cols-1 gap-3"></main>
+        <main id="grid" class="mx-auto grid w-full max-w-2xl grid-cols-1 gap-3"></main>
 
-    <!-- spinner 用纯 CSS 圆环：border 三面取 line 色、顶边取 ink 色，配合 animate-spin 旋转；
+        <!-- spinner 用纯 CSS 圆环：border 三面取 line 色、顶边取 ink 色，配合 animate-spin 旋转；
          motion-reduce:animate-none 照顾系统「减少动态效果」设置。 -->
-    <div id="loading" class="hidden p-8 text-ink-muted" role="status">
-        <div class="flex items-center justify-center gap-2">
-            <span class="size-5 animate-spin rounded-full border-2 border-line border-t-ink motion-reduce:animate-none" aria-hidden="true"></span>
-            <span>加载中…</span>
+        <div id="loading" class="hidden p-8 text-ink-muted" role="status">
+            <div class="flex items-center justify-center gap-2">
+                <span class="size-5 animate-spin rounded-full border-2 border-line border-t-ink motion-reduce:animate-none"
+                      aria-hidden="true"></span>
+                <span>加载中…</span>
+            </div>
         </div>
-    </div>
-    <!-- 空态：品牌图标常驻，文案由脚本写入 #emptyText（直接写 #empty 的 textContent 会把图标冲掉）。 -->
-    <div id="empty" class="hidden p-8 text-center text-ink-muted">
-        <img class="mx-auto size-16 opacity-40" src="/icon.svg" alt="">
-        <p id="emptyText" class="mt-3 text-sm">还没有收藏的图片，在桌面端收藏照片后会出现在这里。</p>
-    </div>
-
-    <!-- 遮罩：外层只负责显隐与铺满，居中交给内层 flex。 -->
-    <div id="loginOverlay" class="fixed inset-0 z-10 hidden bg-black/80">
-        <div class="flex size-full items-center justify-center p-4">
-            <form id="loginForm" class="flex min-w-70 flex-col gap-3 rounded-lg bg-surface-raised p-6">
-                <h2 class="mb-1 mt-0 text-base font-semibold">需要密码</h2>
-                <input id="passwordBox" class="rounded-md border border-line bg-surface-input px-2.5 py-1.5 text-ink" type="password" placeholder="请输入访问密码" autocomplete="current-password">
-                <button class="cursor-pointer rounded-md border border-line bg-surface-input px-2.5 py-1.5 text-ink hover:bg-surface-hover" type="submit">进入</button>
-                <p id="loginError" class="m-0 hidden text-xs text-red-400"></p>
-            </form>
+        <!-- 空态：外层只管显隐，内层在扣除顶栏后的剩余视口里垂直居中；
+             品牌图标常驻，文案由脚本写入 #emptyText（写 #empty 的 textContent 会冲掉图标）。 -->
+        <div id="empty" class="hidden">
+            <div class="empty-state flex flex-col items-center justify-center text-center text-ink-muted gap-3">
+                <img class="mx-auto size-30 opacity-60" src="/icon.svg">
+                <h2 id="emptyTitle" class="text-base font-light">还没有收藏的内容</h2>
+                <p id="emptyText" class="text-sm">在桌面端收藏照片/视频后会出现在这里。</p>
+            </div>
         </div>
-    </div>
 
-    <!-- 全屏播放器：整屏覆盖（含顶栏），每条视频占一屏，靠 scroll-snap 上下滑动切换
-         （原生手势与滚轮，无需自写触摸逻辑）；退出走返回键 / 右滑 / ESC。 -->
-    <div id="player" class="fixed inset-0 z-10 hidden bg-black">
-        <div id="playerTrack" class="player-track h-full snap-y snap-mandatory overflow-y-auto overscroll-contain"></div>
-    </div>
+        <!-- 遮罩：外层只负责显隐与铺满，居中交给内层 flex。 -->
+        <div id="loginOverlay" class="fixed inset-0 z-10 hidden bg-black/80">
+            <div class="flex size-full items-center justify-center p-4">
+                <form id="loginForm" class="flex min-w-70 flex-col gap-3 rounded-lg bg-surface-raised p-6">
+                    <h2 class="mb-1 mt-0 text-base font-light">需要密码</h2>
+                    <input id="passwordBox"
+                           class="rounded-md border border-line bg-surface-input px-2.5 py-1.5 text-ink" type="password"
+                           placeholder="请输入访问密码" autocomplete="current-password">
+                    <button class="cursor-pointer rounded-md border border-line bg-surface-input px-2.5 py-1.5 text-ink hover:bg-surface-hover"
+                            type="submit">进入</button>
+                    <p id="loginError" class="m-0 hidden text-xs text-red-400"></p>
+                </form>
+            </div>
+        </div>
 
-    <!-- 图片全屏预览：双击磁贴打开，点击任意处 / 返回键 / ESC 关闭。
+        <!-- 全屏播放器：从顶栏下方铺满，每条视频占一屏，靠 scroll-snap 上下滑动切换
+         （原生手势与滚轮，无需自写触摸逻辑）；退出走顶栏「图片」、返回键 / 右滑 / ESC。 -->
+        <div id="player" class="fixed inset-x-0 bottom-0 z-10 hidden bg-black player-frame">
+            <div id="playerTrack" class="player-track h-full snap-y snap-mandatory overflow-y-auto overscroll-contain">
+            </div>
+        </div>
+
+        <!-- 图片全屏预览：双击磁贴打开，点击任意处 / 返回键 / ESC 关闭。
          图片以 max-h-full + max-w-full 等比铺满可用区域，不裁切。 -->
-    <div id="photo" class="fixed inset-0 z-20 hidden bg-black">
-        <div class="flex size-full items-center justify-center">
-            <img id="photoImage" class="max-h-full max-w-full">
+        <div id="photo" class="fixed inset-0 z-20 hidden bg-black">
+            <div class="flex size-full items-center justify-center">
+                <img id="photoImage" class="max-h-full max-w-full">
+            </div>
         </div>
-    </div>
 
-    <script src="/app.js"></script>
-</body>
+        <script src="/app.js"></script>
+    </body>
+
 </html>

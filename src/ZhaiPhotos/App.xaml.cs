@@ -490,6 +490,7 @@ public partial class App : Application
                 return new WebAccessServer(
                     sp.GetRequiredService<IMediaItemRepository>(),
                     sp.GetRequiredService<ILibraryFolderRepository>(),
+                    sp.GetRequiredService<IFavoriteGroupRepository>(),
                     webSettings.WebPasswordHash,
                     Math.Clamp(webSettings.WebSharingPort, 1024, 65535),
                     new FileLogger(nameof(WebAccessServer)),

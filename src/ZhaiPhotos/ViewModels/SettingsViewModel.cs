@@ -1,7 +1,8 @@
 /**
  * 设置页视图模型（M2）。
  * 职责：管理媒体库扫描源的增删启停与索引扫描进度（添加成功后自动索引新源），
- *      并在索引完成后发起后台元数据回填，以及主题、幻灯片与图片查看器行为等界面偏好。
+ *      并在索引完成后发起后台元数据回填，以及主题、幻灯片与图片查看器行为等界面偏好，
+ *      并收口局域网共享的启停与退出时的即时关闭。
  * 复用约定：设置变更先写入 ISettingsService 持久化，再通知外壳应用；
  *          扫描整体经 Task.Run 交给线程池（枚举器是惰性迭代，留在调用线程会把 UI 卡住），
  *          进度通过 IProgress 回到 UI 线程更新计数与文案；
@@ -1140,12 +1141,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task RestartWebServerAsync(AppSettings settings)
     {
         // 端口或密码变更都需要重建服务器实例（AuthService 不可变）。
-        if (_webServer is not null)
-        {
-            await _webServer.StopAsync();
-            await _webServer.DisposeAsync();
-            _webServer = null;
-        }
+        await StopWebServerAsync();
 
         if (!settings.IsWebSharingEnabled)
         {
@@ -1185,19 +1181,41 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
     }
 
-    /// <summary>按当前设置自动恢复局域网共享（应用启动时调用）。</summary>
+    /// <summary>收口局域网共享：停止服务并把开关落盘为关闭，使下次启动默认不启用。</summary>
     /// <remarks>
-    /// 必须经本类启动：服务器实例的唯一持有者是本类，绕开它启动会让「关闭共享」拿不到实例，
-    /// 监听无法停止、端口一直被占用。
+    /// 供退出与启动两处调用：退出时立即停监听；启动时复位上次未正常退出残留的开启状态。
+    /// 必须经本类收口：服务器实例的唯一持有者是本类，绕开它停止会让监听残留、端口一直被占用。
+    /// 不能复用 <see cref="ApplyWebSharingAsync"/>：那条路径在开关变化时会换密码，
+    /// 这里只是复位运行状态，不应无谓作废旧密码。
+    /// 全程 ConfigureAwait(false) 且不碰绑定属性：退出可能从窗口关闭事件同步等待，
+    /// 启动复位时界面尚未绑定，两者都不需要 UI 线程参与。
     /// </remarks>
-    public Task RestoreWebSharingAsync()
+    public async Task ShutdownWebSharingAsync()
     {
-        var settings = _settings.Current;
+        if (_webServer is not null)
+        {
+            await StopWebServerAsync().ConfigureAwait(false);
+        }
 
-        return ApplyWebSharingAsync(
-            settings.IsWebSharingEnabled,
-            settings.WebSharingPort,
-            settings.WebSharingBindAddress);
+        var current = _settings.Current;
+        if (current.IsWebSharingEnabled)
+        {
+            var updated = current with { IsWebSharingEnabled = false };
+            await _settings.SaveAsync(updated).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>停止并释放当前 Web 服务实例，清空运行状态。</summary>
+    private async Task StopWebServerAsync()
+    {
+        if (_webServer is null)
+        {
+            return;
+        }
+
+        await _webServer.StopAsync().ConfigureAwait(false);
+        await _webServer.DisposeAsync().ConfigureAwait(false);
+        _webServer = null;
     }
 }
 

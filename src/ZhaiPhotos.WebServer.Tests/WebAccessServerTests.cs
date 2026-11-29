@@ -11,6 +11,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using SixLabors.ImageSharp;
 using ZhaiPhotos.Core.Abstractions;
 using ZhaiPhotos.Core.Models;
@@ -130,6 +131,7 @@ public sealed class WebAccessServerTests
         await using var server = new WebAccessServer(
             new StubMediaRepository(items),
             new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository([]),
             storedPasswordHash: null,
             port: 18835);
 
@@ -153,6 +155,123 @@ public sealed class WebAccessServerTests
         Assert.Contains("a.jpg", secondBody, StringComparison.Ordinal);
         Assert.DoesNotContain("b.jpg", secondBody, StringComparison.Ordinal);
         Assert.DoesNotContain("c.jpg", secondBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_正序分页_逐页offset可完整加载且不重复不遗漏()
+    {
+        static MediaItem Media(long id) => new()
+        {
+            Id = id,
+            Path = "/lib/" + id + ".jpg",
+            FileName = id + ".jpg",
+            Directory = "/lib",
+            Kind = MediaKind.Image,
+            FileSize = 1,
+            IsFavorite = true
+        };
+
+        // 50 条 => 20 + 20 + 10：第三页不满一页，hasMore 必须为 false。
+        var items = Enumerable.Range(1, 50).Select(id => Media(id)).ToArray();
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository(items),
+            new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository([]),
+            storedPasswordHash: null,
+            port: 18843);
+
+        await server.StartAsync();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var (firstStatus, firstBody) = await RawRequestAsync(
+            server.Port, "GET /api/items?limit=20&kind=image&offset=0 HTTP/1.1");
+
+        Assert.Equal(200, firstStatus);
+        Assert.Contains("\"hasMore\":true", firstBody, StringComparison.Ordinal);
+        CollectFileNames(firstBody, seen);
+        Assert.Equal(20, seen.Count);
+
+        var (secondStatus, secondBody) = await RawRequestAsync(
+            server.Port, "GET /api/items?limit=20&kind=image&offset=20 HTTP/1.1");
+
+        Assert.Equal(200, secondStatus);
+        Assert.Contains("\"hasMore\":true", secondBody, StringComparison.Ordinal);
+        CollectFileNames(secondBody, seen);
+        Assert.Equal(40, seen.Count);
+
+        var (thirdStatus, thirdBody) = await RawRequestAsync(
+            server.Port, "GET /api/items?limit=20&kind=image&offset=40 HTTP/1.1");
+
+        Assert.Equal(200, thirdStatus);
+        Assert.Contains("\"hasMore\":false", thirdBody, StringComparison.Ordinal);
+        CollectFileNames(thirdBody, seen);
+
+        // 三页并集恰好是全部 50 条；无重复、无遗漏。
+        Assert.Equal(50, seen.Count);
+        Assert.All(items, item => Assert.Contains(item.FileName, seen));
+    }
+
+    /// <summary>从 items 响应里取出全部 fileName；重复条目由调用方的 HashSet 暴露。</summary>
+    private static void CollectFileNames(string body, HashSet<string> seen)
+    {
+        using var document = JsonDocument.Parse(body);
+
+        foreach (var item in document.RootElement.GetProperty("items").EnumerateArray())
+        {
+            var fileName = item.GetProperty("fileName").GetString()!;
+            Assert.True(seen.Add(fileName), "分页出现重复条目：" + fileName);
+        }
+    }
+
+    [Fact]
+    public async Task StartAsync_随机环形回绕_用游标上界只取起点之前的条目()
+    {
+        static MediaItem Media(long id, string name, long rank) => new()
+        {
+            Id = id,
+            Path = "/lib/" + name,
+            FileName = name,
+            Directory = "/lib",
+            Kind = MediaKind.Image,
+            FileSize = 1,
+            IsFavorite = true,
+            RandomRank = rank
+        };
+
+        // 起点 200：第一段取 [200, +∞) 即 c、a；回绕段取 [0, 200) 即 b，
+        // 两段并集正好覆盖全部三条且不重复。
+        MediaItem[] items =
+        [
+            Media(1, "a.jpg", 300), Media(2, "b.jpg", 100), Media(3, "c.jpg", 200)
+        ];
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository(items),
+            new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository([]),
+            storedPasswordHash: null,
+            port: 18842);
+
+        await server.StartAsync();
+
+        var (tailStatus, tailBody) = await RawRequestAsync(
+            server.Port,
+            "GET /api/items?sort=random&limit=60&kind=image&cursor=200 HTTP/1.1");
+
+        Assert.Equal(200, tailStatus);
+        Assert.Contains("c.jpg", tailBody, StringComparison.Ordinal);
+        Assert.Contains("a.jpg", tailBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("b.jpg", tailBody, StringComparison.Ordinal);
+
+        var (wrapStatus, wrapBody) = await RawRequestAsync(
+            server.Port,
+            "GET /api/items?sort=random&limit=60&kind=image&cursor=0&cursorEnd=200 HTTP/1.1");
+
+        Assert.Equal(200, wrapStatus);
+        Assert.Contains("b.jpg", wrapBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("c.jpg", wrapBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("a.jpg", wrapBody, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,6 +319,7 @@ public sealed class WebAccessServerTests
             await using var server = new WebAccessServer(
                 new StubMediaRepository(items),
                 new StubFolderRepository(directory.FullName),
+                new StubFavoriteGroupRepository([]),
                 storedPasswordHash: null,
                 port: 18834);
 
@@ -311,6 +431,10 @@ public sealed class WebAccessServerTests
 
         Assert.NotNull(cookie);
 
+        // 登录 Cookie 必须是会话级：不写 Max-Age / Expires，关闭浏览器即清除。
+        Assert.DoesNotContain("Max-Age", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Expires", cookie, StringComparison.OrdinalIgnoreCase);
+
         var token = cookie![("Set-Cookie:".Length)..].Trim()
             .Split(';')[0]["pa_token=".Length..];
 
@@ -361,6 +485,114 @@ public sealed class WebAccessServerTests
         var (status, _) = await RawRequestAsync(server.Port, "GET /nonexistent HTTP/1.1");
 
         Assert.Equal(404, status);
+    }
+
+    [Fact]
+    public async Task StartAsync_分组列表_只返回编号名称与成员数()
+    {
+        var groups = new[]
+        {
+            new FavoriteGroup { Id = 7, Name = "Trip", SortOrder = 1, ItemCount = 2 },
+            new FavoriteGroup { Id = 8, Name = "Family", SortOrder = 2, ItemCount = 1 }
+        };
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository([]),
+            new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository(groups),
+            null,
+            18837);
+        await server.StartAsync();
+
+        var (status, body) = await RawRequestAsync(server.Port, "GET /api/groups HTTP/1.1");
+
+        Assert.Equal(200, status);
+        Assert.Contains("\"name\":\"Trip\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"itemCount\":2", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"directory\"", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>三条收藏项：7 号组、8 号组与未分组各一条，用于验证分组筛选的真实语义。</summary>
+    private static (MediaItem[] Items, Dictionary<long, long[]> Memberships) GroupedItems()
+    {
+        static MediaItem Media(long id, string name) => new()
+        {
+            Id = id,
+            Path = "/lib/" + name,
+            FileName = name,
+            Directory = "/lib",
+            Kind = MediaKind.Image,
+            FileSize = 1,
+            IsFavorite = true
+        };
+
+        return (
+            [Media(1, "in-group.jpg"), Media(2, "other.jpg"), Media(3, "ungrouped.jpg")],
+            new Dictionary<long, long[]> { [1] = [7], [2] = [8] });
+    }
+
+    [Fact]
+    public async Task StartAsync_按分组筛选_只返回该组收藏项()
+    {
+        var (items, memberships) = GroupedItems();
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository(items, memberships),
+            new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository([]),
+            null,
+            18838);
+        await server.StartAsync();
+
+        var (status, body) = await RawRequestAsync(server.Port, "GET /api/items?group=7 HTTP/1.1");
+
+        Assert.Equal(200, status);
+        Assert.Contains("in-group.jpg", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("other.jpg", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("ungrouped.jpg", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_按未分组筛选_只返回无归属的收藏项()
+    {
+        var (items, memberships) = GroupedItems();
+
+        await using var server = new WebAccessServer(
+            new StubMediaRepository(items, memberships),
+            new StubFolderRepository("/lib"),
+            new StubFavoriteGroupRepository([]),
+            null,
+            18839);
+        await server.StartAsync();
+
+        var (status, body) = await RawRequestAsync(server.Port, "GET /api/items?group=0 HTTP/1.1");
+
+        Assert.Equal(200, status);
+        Assert.Contains("ungrouped.jpg", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("in-group.jpg", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("other.jpg", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartAsync_非法分组编号_返回400()
+    {
+        await using var server = CreateServer(null, 18840);
+        await server.StartAsync();
+
+        var (status, _) = await RawRequestAsync(server.Port, "GET /api/items?group=abc HTTP/1.1");
+
+        Assert.Equal(400, status);
+    }
+
+    [Fact]
+    public async Task StartAsync_未登录访问分组接口_返回401()
+    {
+        await using var server = CreateServer(AuthService.HashPassword("secret"), 18841);
+        await server.StartAsync();
+
+        var (status, _) = await RawRequestAsync(server.Port, "GET /api/groups HTTP/1.1");
+
+        Assert.Equal(401, status);
     }
 
     [Fact]
@@ -549,7 +781,7 @@ public sealed class WebAccessServerTests
         IMediaItemRepository mediaItems = new StubMediaRepository([]);
         ILibraryFolderRepository folders = new StubFolderRepository();
 
-        return new WebAccessServer(mediaItems, folders, passwordHash, port);
+        return new WebAccessServer(mediaItems, folders, new StubFavoriteGroupRepository([]), passwordHash, port);
     }
 
     [Fact]
@@ -557,7 +789,9 @@ public sealed class WebAccessServerTests
     {
         IMediaItemRepository mediaItems = new StubMediaRepository([]);
         ILibraryFolderRepository folders = new StubFolderRepository();
-        await using var server = new WebAccessServer(mediaItems, folders, null, 18830, logger: null, bindAddress: "127.0.0.1");
+        await using var server = new WebAccessServer(
+            mediaItems, folders, new StubFavoriteGroupRepository([]), null, 18830,
+            logger: null, bindAddress: "127.0.0.1");
 
         await server.StartAsync();
 
@@ -577,7 +811,9 @@ public sealed class WebAccessServerTests
 
         // 显式配置不可静默回退到全网卡监听：安全相关的降级必须是显式失败。
         Assert.Throws<ArgumentException>(() =>
-            new WebAccessServer(mediaItems, folders, null, 18831, logger: null, bindAddress: "not-an-ip"));
+            new WebAccessServer(
+                mediaItems, folders, new StubFavoriteGroupRepository([]), null, 18831,
+                logger: null, bindAddress: "not-an-ip"));
     }
 
     [Fact]
@@ -614,7 +850,7 @@ public sealed class WebAccessServerTests
         IMediaItemRepository mediaItems = new StubMediaRepository([item]);
         ILibraryFolderRepository folders = new StubFolderRepository(libraryRoot);
 
-        return new WebAccessServer(mediaItems, folders, passwordHash, port);
+        return new WebAccessServer(mediaItems, folders, new StubFavoriteGroupRepository([]), passwordHash, port);
     }
 
     /// <summary>发送原始请求并按字节返回状态码、正文与头部行，供二进制响应断言使用。</summary>
@@ -654,8 +890,15 @@ public sealed class WebAccessServerTests
     private sealed class StubMediaRepository : IMediaItemRepository
     {
         private readonly List<MediaItem> _items;
+        private readonly IReadOnlyDictionary<long, long[]> _memberships;
 
-        public StubMediaRepository(IReadOnlyList<MediaItem> items) => _items = [.. items];
+        public StubMediaRepository(
+            IReadOnlyList<MediaItem> items,
+            IReadOnlyDictionary<long, long[]>? memberships = null)
+        {
+            _items = [.. items];
+            _memberships = memberships ?? new Dictionary<long, long[]>();
+        }
 
         public Task UpsertBatchAsync(
             IReadOnlyList<MediaItem> items, CancellationToken cancellationToken = default) =>
@@ -698,19 +941,34 @@ public sealed class WebAccessServerTests
                 result = result.Where(item => item.IsFavorite == query.IsFavorite.Value);
             }
 
+            if (query.FavoriteGroupId is { } groupId)
+            {
+                result = result.Where(item =>
+                    _memberships.TryGetValue(item.Id, out var groups) && groups.Contains(groupId));
+            }
+
+            if (query.OnlyUngrouped)
+            {
+                result = result.Where(item =>
+                    !_memberships.TryGetValue(item.Id, out var groups) || groups.Length == 0);
+            }
+
             if (!string.IsNullOrWhiteSpace(query.SearchText))
             {
                 result = result.Where(item =>
                     item.FileName.Contains(query.SearchText, StringComparison.OrdinalIgnoreCase));
             }
 
-            // 随机序按 random_rank 升序并由游标推进（rank 不连续，不能配合 offset 使用）。
+            // 随机序按 random_rank 升序并由游标推进（rank 不连续，不能配合 offset 使用）；
+            // 有上界时只取区间内条目，与真实仓储的环形回绕语义一致。
             if (query.SortKey == MediaSortKey.Random)
             {
                 result = result
                     .Where(item => item.RandomRank.HasValue
                         && (query.RandomCursor is null
-                            || item.RandomRank.Value >= query.RandomCursor.Value))
+                            || item.RandomRank.Value >= query.RandomCursor.Value)
+                        && (query.RandomCursorEnd is null
+                            || item.RandomRank.Value < query.RandomCursorEnd.Value))
                     .OrderBy(item => item.RandomRank!.Value);
 
                 return Task.FromResult<IReadOnlyList<MediaItem>>([.. result.Take(query.Take)]);
@@ -745,6 +1003,39 @@ public sealed class WebAccessServerTests
         public Task UpdateMetadataBatchAsync(
             IReadOnlyList<MediaMetadataUpdate> updates, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+    }
+
+    /// <summary>收藏分组桩仓储：只提供列表查询，写操作在只读 Web 服务中不可达。</summary>
+    private sealed class StubFavoriteGroupRepository : IFavoriteGroupRepository
+    {
+        private readonly IReadOnlyList<FavoriteGroup> _groups;
+
+        public StubFavoriteGroupRepository(IReadOnlyList<FavoriteGroup> groups) => _groups = groups;
+
+        public Task<IReadOnlyList<FavoriteGroup>> GetAllAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(_groups);
+
+        public Task<FavoriteGroup> AddAsync(string name, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task RenameAsync(long id, string name, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task DeleteAsync(long id, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task SetMembershipAsync(
+            long groupId, IReadOnlyList<long> mediaIds, bool isMember, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task ClearMembershipAsync(
+            IReadOnlyList<long> mediaIds, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> GetGroupIdsByMediaAsync(
+            IReadOnlyList<long> mediaIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<long, IReadOnlyList<long>>>(
+                new Dictionary<long, IReadOnlyList<long>>());
     }
 
     /// <summary>发送原始请求字节并返回状态码、正文与头部行。</summary>

@@ -1,6 +1,6 @@
 /*
  * 局域网 Web 页面的 Tailwind 入口。
- * 职责：声明主题与布局令牌，并保留无法用纯工具类表达的样式——顶栏高度、滚动条隐藏与磁贴。
+ * 职责：声明主题与布局令牌，并保留无法用纯工具类表达的样式——顶栏高度、播放器定位、空态居中、滚动条隐藏与磁贴。
  * 复用约定：模板与脚本里的样式一律写成工具类，此处只留「必须留在样式表」的部分，不新增组件类。
  * 关键约束：产物 /app.css 是同源静态文件，不得改成 CDN 或运行时 JIT（CSP 禁止外链脚本与样式）；
  *          .hidden 必须是 !important：它与 flex/grid 同处一个元素时要压过工具类的 display；
@@ -64,6 +64,18 @@
 
     .top-bar::after {
         @apply pointer-events-none absolute inset-x-0 top-full h-px bg-inherit content-[''];
+    }
+
+    /* 播放器上沿与顶栏共用同一个栏高变量（含刘海 / 状态栏安全区）：
+       顶栏在视频态保持可见，且不会有两处各自计算安全区导致的错位。 */
+    .player-frame {
+        top: var(--top-bar-height);
+    }
+
+    /* 空态高度 = 视口减去顶栏（含刘海 / 状态栏安全区），内容由内层 flex 垂直居中。
+       算式含 env() 与变量，任意值类表达不了，故留在样式表。 */
+    .empty-state {
+        min-height: calc(100dvh - var(--top-bar-height));
     }
 
     /* 播放器内部的翻页滚动条必须隐藏：全屏视频上出现滚动条会破坏沉浸感；

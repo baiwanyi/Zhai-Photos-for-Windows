@@ -1,7 +1,7 @@
+allowBuilds:
+  '@parcel/watcher': true
 # 前端工具链只用于一次性构建（tailwind CLI 不进入 --watch 模式），
 # @parcel/watcher 的原生模块不参与产物生成，故忽略其安装脚本。
 # strictDepBuilds 显式关闭：否则 pnpm 12 会把「被忽略的构建脚本」当成安装错误，
 # 导致 pnpm install / Build-WebAssets.ps1 直接失败。
-ignoredBuiltDependencies:
-  - '@parcel/watcher'
 strictDepBuilds: false

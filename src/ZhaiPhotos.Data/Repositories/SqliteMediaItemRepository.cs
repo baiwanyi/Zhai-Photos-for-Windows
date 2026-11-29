@@ -250,15 +250,27 @@ public sealed class SqliteMediaItemRepository : IMediaItemRepository
         // 游标为 null 时保持既有 OFFSET 行为，兼容旧调用方与测试。
         if (query.SortKey == MediaSortKey.Random && query.RandomCursor.HasValue)
         {
+            // 上界只由服务端根据客户端传回的初始起点生成，不取自用户输入；
+            // 拼接的是固定 SQL 片段，区间值一律经参数绑定。
+            var upperBound = query.RandomCursorEnd is { } end && end > query.RandomCursor.Value
+                ? "AND random_rank < @cursorEnd"
+                : string.Empty;
+
             command.CommandText = $$"""
                 {{SelectColumns}}
                 WHERE {{BuildFilter(command.Parameters, query, searchPattern, directoryFilter)}}
                   AND random_rank >= @cursor
+                  {{upperBound}}
                 ORDER BY random_rank, id
                 LIMIT @take;
                 """;
 
             command.Parameters.AddWithValue("@cursor", query.RandomCursor.Value);
+            if (upperBound.Length > 0)
+            {
+                command.Parameters.AddWithValue("@cursorEnd", query.RandomCursorEnd!.Value);
+            }
+
             command.Parameters.AddWithValue("@take", query.Take);
         }
         else if (query.Keyset is { } keyset)

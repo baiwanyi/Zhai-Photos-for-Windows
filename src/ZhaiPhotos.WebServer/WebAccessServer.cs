@@ -1,6 +1,6 @@
 /**
  * 局域网 Web 访问服务器（M7）。
- * 职责：监听 TCP 端口，处理 HTTP 请求，对外提供「收藏夹」的浏览、缩略图与流式播放。
+ * 职责：监听 TCP 端口，处理 HTTP 请求，对外提供「收藏夹」的浏览、分组筛选、缩略图与流式播放。
  * 复用约定：基于 TcpListener 自研 HTTP/1.1（免 urlacl、免管理员）；每连接独立任务处理；
  *          路由分三层：静态资源（首页与 Web\dist 内嵌产物，如 /app.css、/app.js、/icons.svg）→ 免鉴权端点
  *          （/api/health、/api/login）→ 其余全部经 HandleRequestAsync 完成鉴权与限流后，
@@ -109,6 +109,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
     private readonly IMediaItemRepository _mediaItems;
     private readonly ILibraryFolderRepository _libraryFolders;
+    private readonly IFavoriteGroupRepository _favoriteGroups;
     private readonly AuthService _auth;
     private readonly AuthorizedItemResolver _itemResolver;
     private readonly HostGuard _hostGuard;
@@ -130,6 +131,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     /// <summary>初始化 Web 服务器。</summary>
     /// <param name="mediaItems">媒体条目仓储。</param>
     /// <param name="libraryFolders">扫描源仓储。</param>
+    /// <param name="favoriteGroups">收藏分组仓储。</param>
     /// <param name="storedPasswordHash">已存储的密码哈希；为空表示不启用鉴权。</param>
     /// <param name="port">监听端口。</param>
     /// <param name="logger">日志记录器；为空时使用空实现。</param>
@@ -137,6 +139,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     public WebAccessServer(
         IMediaItemRepository mediaItems,
         ILibraryFolderRepository libraryFolders,
+        IFavoriteGroupRepository favoriteGroups,
         string? storedPasswordHash,
         int port,
         ILogger? logger = null,
@@ -144,6 +147,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(mediaItems);
         ArgumentNullException.ThrowIfNull(libraryFolders);
+        ArgumentNullException.ThrowIfNull(favoriteGroups);
 
         if (port is < 1024 or > 65535)
         {
@@ -152,6 +156,7 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
         _mediaItems = mediaItems;
         _libraryFolders = libraryFolders;
+        _favoriteGroups = favoriteGroups;
         _port = port;
         _bindAddress = ParseBindAddress(bindAddress);
         _logger = logger ?? NullLogger.Instance;
@@ -696,6 +701,13 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         // 用显式比较而非列表模式，保持解析行为可预测。
         if (segments.Length == 2
             && segments[0].Equals("api", StringComparison.Ordinal)
+            && segments[1].Equals("groups", StringComparison.Ordinal))
+        {
+            return await HandleGroupsAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (segments.Length == 2
+            && segments[0].Equals("api", StringComparison.Ordinal)
             && segments[1].Equals("items", StringComparison.Ordinal))
         {
             return await HandleItemsAsync(request, cancellationToken).ConfigureAwait(false);
@@ -724,6 +736,26 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         return HttpResponse.Json(404, """{"error":"未找到。"}""");
     }
 
+    /// <summary>收藏分组列表；只暴露编号、名称与成员数，不含任何路径信息。</summary>
+    private async Task<HttpResponse> HandleGroupsAsync(CancellationToken cancellationToken)
+    {
+        var groups = await _favoriteGroups.GetAllAsync(cancellationToken).ConfigureAwait(false);
+
+        var payload = new
+        {
+            groups = groups.Select(group => new
+            {
+                id = group.Id,
+                name = group.Name,
+                itemCount = group.ItemCount
+            })
+        };
+
+        return HttpResponse.Json(
+            200,
+            JsonSerializer.Serialize(payload, WebAssets.JsonOptions));
+    }
+
     /// <summary>条目列表（分页 + 筛选）。</summary>
     /// <remarks>
     /// 服务定位为「收藏夹共享」：只返回已收藏条目，客户端无法通过参数放开该限制。
@@ -736,7 +768,24 @@ public sealed partial class WebAccessServer : IAsyncDisposable
         // sort=random 走入库时生成、永久不变的 random_rank 序，并用游标翻页（rank 不连续，不能用 offset）；
         // 缺省沿用修改时间倒序 + offset 分页。
         var random = string.Equals(request.QueryValue("sort"), "random", StringComparison.Ordinal);
-        var take = Math.Clamp(ParseInt(request.QueryValue("limit")) ?? 60, 1, 200);
+        var take = Math.Clamp(ParseInt(request.QueryValue("limit")) ?? 20, 1, 200);
+
+        // group：0 表示「已收藏且未分组」（与桌面端 favgroup:0 一致），正整数指向具体分组；
+        // 非法值一律 400，不能静默当成「不过滤」而扩大可见范围。
+        long? groupId = null;
+        var onlyUngrouped = false;
+        var groupText = request.QueryValue("group");
+        if (!string.IsNullOrEmpty(groupText))
+        {
+            var parsedGroup = ParseLong(groupText);
+            if (parsedGroup is null || parsedGroup < 0)
+            {
+                return HttpResponse.Json(400, """{"error":"非法的分组编号。"}""");
+            }
+
+            onlyUngrouped = parsedGroup == 0;
+            groupId = onlyUngrouped ? null : parsedGroup;
+        }
 
         var query = new MediaQuery
         {
@@ -744,12 +793,16 @@ public sealed partial class WebAccessServer : IAsyncDisposable
 
             // 硬编码为 true：不接受客户端传入，避免绕过收藏范围读取整个库。
             IsFavorite = true,
+            FavoriteGroupId = groupId,
+            OnlyUngrouped = onlyUngrouped,
             SearchText = request.QueryValue("q"),
             SortKey = random ? MediaSortKey.Random : MediaSortKey.ModifiedDate,
             SortDirection = SortDirection.Descending,
 
             // 随机序只能靠游标推进；同时给 Skip 会与游标语义打架，故固定为 0。
+            // cursorEnd 只在回绕后的第二段生效，限定 rank < 初始起点。
             RandomCursor = random ? ParseLong(request.QueryValue("cursor")) : null,
+            RandomCursorEnd = random ? ParseLong(request.QueryValue("cursorEnd")) : null,
             Skip = random ? 0 : ParseInt(request.QueryValue("offset")) ?? 0,
             Take = take
         };
